@@ -2,7 +2,7 @@
 
 A purely client-side 3D browser football game inspired by *Score!*, scaled up to a full **11 v 11** tactical match against a computer opponent. No backend, no database — runs 100% in the browser and deploys statically on GitHub Pages.
 
-**Live Play:** https://1cg1.github.io/footy-game/
+**Live Play:** https://1cg1.github.io/pitchline-xi/
 
 ## Features
 - **WASD movement + click-first 11v11 gameplay:** Move with the ball using `WASD` (or Arrow keys), and click anywhere for a straight floor pass or straight low driven shot at goal. Hold `Ctrl` to bend passes/shots (click for smart auto-curl or drag to shape the curve), and hold `Shift` for lobbed passes and air shots (`Ctrl`+`Shift` combines both).
