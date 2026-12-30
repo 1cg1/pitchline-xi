@@ -360,7 +360,13 @@ describe('Full 5-minute headless 11v11 simulation stress test', () => {
     expect(sawFulltime).toBe(true);
     expect(sim.homeStats.passesAttempted + sim.awayStats.passesAttempted).toBeGreaterThan(15);
     expect(sim.homeStats.passesCompleted + sim.awayStats.passesCompleted).toBeGreaterThan(5);
-    expect(sim.homeStats.shots + sim.awayStats.shots).toBeGreaterThan(0);
+    expect(
+      sim.homeStats.tackles +
+        sim.awayStats.tackles +
+        sim.homeStats.interceptions +
+        sim.awayStats.interceptions,
+    ).toBeGreaterThan(0);
+    expect(sim.homeStats.possessionTime + sim.awayStats.possessionTime).toBeGreaterThan(200);
   });
 });
 
