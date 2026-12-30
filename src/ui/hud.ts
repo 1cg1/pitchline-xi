@@ -1,0 +1,674 @@
+import { CLUBS } from '../data/clubs';
+import { FORMATION_IDS } from '../data/formations';
+import type {
+  CameraMode,
+  Difficulty,
+  DrawPreview,
+  DrawToolMode,
+  FormationId,
+  HudSnapshot,
+  MatchConfigPrefs,
+  MatchStats,
+  Mentality,
+  SlowMoMode,
+} from '../types/game';
+
+export interface HudCallbacks {
+  onStartMatch: () => void;
+  onStartSecondHalf: () => void;
+  onStartShootout: () => void;
+  onMainMenu: () => void;
+  onTogglePause: () => void;
+  onCycleCamera: () => void;
+  onToggleMute: () => void;
+  onChangeDrawMode: (mode: DrawToolMode) => void;
+  onChangeMentality: (m: Mentality) => void;
+  onChangeFormation: (f: FormationId) => void;
+  onUpdatePrefs: (patch: Partial<MatchConfigPrefs>) => void;
+}
+
+function formatClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m.toString().padStart(2, '0')}:${r.toString().padStart(2, '0')}`;
+}
+
+export class GameHud {
+  private root: HTMLElement;
+  private cb: HudCallbacks;
+  private prefs: MatchConfigPrefs;
+
+  // Cached element refs
+  private slomoVignette!: HTMLElement;
+  private intentPill!: HTMLElement;
+  private intentMain!: HTMLElement;
+  private intentSub!: HTMLElement;
+  private hudTop!: HTMLElement;
+  private hudBottom!: HTMLElement;
+  private radarWrap!: HTMLElement;
+  private radarCanvas!: HTMLCanvasElement;
+
+  private sbHomeSwatch!: HTMLElement;
+  private sbAwaySwatch!: HTMLElement;
+  private sbHomeCode!: HTMLElement;
+  private sbAwayCode!: HTMLElement;
+  private sbHomeScore!: HTMLElement;
+  private sbAwayScore!: HTMLElement;
+  private sbHalf!: HTMLElement;
+  private sbTime!: HTMLElement;
+  private sbDir!: HTMLElement;
+
+  private camBtn!: HTMLButtonElement;
+  private muteBtn!: HTMLButtonElement;
+  private setPiecePill!: HTMLElement;
+  private goalBanner!: HTMLElement;
+  private goalBannerBar!: HTMLElement;
+  private goalBannerKicker!: HTMLElement;
+  private goalBannerTitle!: HTMLElement;
+  private goalBannerMeta!: HTMLElement;
+
+  private shootoutBar!: HTMLElement;
+  private soHomeCode!: HTMLElement;
+  private soAwayCode!: HTMLElement;
+  private soHomeDots!: HTMLElement;
+  private soAwayDots!: HTMLElement;
+  private soPrompt!: HTMLElement;
+
+  private bottomTip!: HTMLElement;
+  private drawPills!: HTMLElement;
+  private defPills!: HTMLElement;
+
+  private preMatchOverlay!: HTMLElement;
+  private halfTimeOverlay!: HTMLElement;
+  private fullTimeOverlay!: HTMLElement;
+  private pauseOverlay!: HTMLElement;
+
+  private htScoreBox!: HTMLElement;
+  private htStatsBox!: HTMLElement;
+  private htFormationRow!: HTMLElement;
+
+  private ftTitle!: HTMLElement;
+  private ftScoreBox!: HTMLElement;
+  private ftStatsBox!: HTMLElement;
+  private ftShootoutBtn!: HTMLButtonElement;
+
+  constructor(root: HTMLElement, prefs: MatchConfigPrefs, cb: HudCallbacks) {
+    this.root = root;
+    this.prefs = prefs;
+    this.cb = cb;
+    this.mount();
+  }
+
+  getRadarCanvas(): HTMLCanvasElement {
+    return this.radarCanvas;
+  }
+
+  private mount(): void {
+    const clubOptions = CLUBS.map(
+      (c) => `<option value="${c.id}">${c.name} (${c.shortCode})</option>`,
+    ).join('');
+
+    this.root.innerHTML = `
+      <div id="canvas-host"></div>
+      <div id="slomo-vignette"></div>
+      <div id="intent-pill">
+        <span class="intent-main"></span>
+        <span class="intent-sub"></span>
+      </div>
+
+      <div id="hud-top" class="hidden">
+        <div class="scorebug">
+          <div class="sb-team">
+            <span class="sb-swatch" id="sb-home-swatch"></span>
+            <span id="sb-home-code">ALB</span>
+          </div>
+          <div class="sb-score">
+            <span id="sb-home-score">0</span>
+            <span class="sb-sep">-</span>
+            <span id="sb-away-score">0</span>
+          </div>
+          <div class="sb-team">
+            <span id="sb-away-code">CRM</span>
+            <span class="sb-swatch" id="sb-away-swatch"></span>
+          </div>
+          <div class="sb-clock">
+            <span class="sb-half" id="sb-half">1ST</span>
+            <span class="sb-time" id="sb-time">00:00</span>
+            <span class="sb-dir" id="sb-dir">ATK →</span>
+          </div>
+        </div>
+        <div class="hud-actions">
+          <button class="icon-btn" id="btn-cam" title="Switch Camera (C)">CAM</button>
+          <button class="icon-btn" id="btn-mute" title="Toggle Audio">SFX</button>
+          <button class="icon-btn" id="btn-pause" title="Pause (Esc)">II</button>
+        </div>
+      </div>
+
+      <div id="set-piece-pill"></div>
+
+      <div id="shootout-bar">
+        <div class="so-row">
+          <span id="so-home-code">ALB</span>
+          <div class="so-dots" id="so-home-dots"></div>
+          <span style="opacity:.4">|</span>
+          <div class="so-dots" id="so-away-dots"></div>
+          <span id="so-away-code">CRM</span>
+        </div>
+        <div class="so-prompt" id="so-prompt">DRAW CURVED SHOT INTO GOAL</div>
+      </div>
+
+      <div id="goal-banner">
+        <div class="gb-color" id="gb-color"></div>
+        <div class="gb-body">
+          <div class="gb-kicker" id="gb-kicker">GOAL!</div>
+          <div class="gb-title" id="gb-title">S. VANCE</div>
+          <div class="gb-meta" id="gb-meta">ALB · #9 · 01:24</div>
+        </div>
+      </div>
+
+      <div id="hud-bottom" class="hidden">
+        <div class="control-tip" id="bottom-tip">Drag from ball to pass, curve &amp; shoot · Drag teammate for a run</div>
+        <div class="pill-group" id="draw-pills">
+          <button class="mode-btn active" data-draw="auto">Auto</button>
+          <button class="mode-btn" data-draw="loft">Loft (Shift)</button>
+          <button class="mode-btn" data-draw="dribble">Dribble</button>
+        </div>
+        <div class="pill-group hidden" id="def-pills">
+          <button class="mode-btn" data-ment="high-press">High Press</button>
+          <button class="mode-btn active def" data-ment="balanced">Balanced</button>
+          <button class="mode-btn" data-ment="low-block">Low Block</button>
+        </div>
+      </div>
+
+      <div id="radar-wrap" class="hidden">
+        <canvas id="radar-canvas" width="220" height="142"></canvas>
+      </div>
+
+      <!-- PRE-MATCH OVERLAY -->
+      <div class="overlay visible" id="ov-prematch">
+        <div class="panel">
+          <div class="brand-eyebrow">11 v 11 Draw-The-Line Football</div>
+          <h1 class="brand-title">PITCHLINE XI</h1>
+          <p class="brand-sub">5-minute full-pitch matches · Curve passes, command runs &amp; score top bins</p>
+
+          <div class="setup-grid">
+            <div class="field">
+              <label for="sel-home">Your Club (Home)</label>
+              <select id="sel-home">${clubOptions}</select>
+            </div>
+            <div class="field">
+              <label for="sel-away">Opponent (Computer)</label>
+              <select id="sel-away">${clubOptions}</select>
+            </div>
+          </div>
+
+          <div class="field" style="margin-bottom: 10px;">
+            <label>Formation</label>
+            <div class="chip-row" id="pre-formation">
+              ${FORMATION_IDS.map((f) => `<button class="chip" data-form="${f}">${f}</button>`).join('')}
+            </div>
+          </div>
+
+          <div class="setup-grid">
+            <div class="field">
+              <label>Difficulty</label>
+              <div class="chip-row" id="pre-diff">
+                <button class="chip" data-diff="club">Club</button>
+                <button class="chip" data-diff="pro">Pro</button>
+                <button class="chip" data-diff="world-class">Elite</button>
+              </div>
+            </div>
+            <div class="field">
+              <label>Slow-Mo &amp; Offside</label>
+              <div class="chip-row">
+                <button class="chip" id="pre-slomo">Smooth</button>
+                <button class="chip" id="pre-offside">Offside: On</button>
+              </div>
+            </div>
+          </div>
+
+          <button class="primary-btn" id="btn-kickoff">Kick Off (5:00)</button>
+
+          <div class="guide-strip">
+            <div class="guide-item">
+              <strong>Pass &amp; Curve</strong>
+              Draw from ball to teammate or space; bend your line to curl around defenders.
+            </div>
+            <div class="guide-item">
+              <strong>Shoot &amp; Run</strong>
+              Swipe past the goal line to shoot (longer = higher). Drag off-ball teammates to run.
+            </div>
+            <div class="guide-item">
+              <strong>Defend</strong>
+              Tap the ball carrier to press, or drag your defenders to mark &amp; cut lanes.
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- HALF-TIME OVERLAY -->
+      <div class="overlay" id="ov-halftime">
+        <div class="panel">
+          <div class="brand-eyebrow">Half Time · Ends Swap</div>
+          <div class="modal-score" id="ht-score"></div>
+          <div id="ht-stats"></div>
+          <div class="field" style="margin-top: 14px;">
+            <label>Adjust Formation</label>
+            <div class="chip-row" id="ht-formation">
+              ${FORMATION_IDS.map((f) => `<button class="chip" data-form="${f}">${f}</button>`).join('')}
+            </div>
+          </div>
+          <button class="primary-btn" id="btn-2nd-half">Start 2nd Half (2:30)</button>
+        </div>
+      </div>
+
+      <!-- FULL-TIME OVERLAY -->
+      <div class="overlay" id="ov-fulltime">
+        <div class="panel">
+          <div class="brand-eyebrow" id="ft-title">Full Time</div>
+          <div class="modal-score" id="ft-score"></div>
+          <div id="ft-stats"></div>
+          <button class="primary-btn hidden" id="btn-shootout">Penalty Shootout</button>
+          <button class="primary-btn" id="btn-rematch">Rematch</button>
+          <button class="secondary-btn" id="btn-ft-menu">Back to Menu</button>
+        </div>
+      </div>
+
+      <!-- PAUSE OVERLAY -->
+      <div class="overlay" id="ov-pause">
+        <div class="panel" style="max-width: 380px;">
+          <div class="brand-eyebrow">Match Paused</div>
+          <button class="primary-btn" id="btn-resume">Resume Match</button>
+          <button class="secondary-btn" id="btn-pause-restart">Restart Match</button>
+          <button class="secondary-btn" id="btn-pause-menu">Quit to Menu</button>
+        </div>
+      </div>
+    `;
+
+    // Query elements
+    this.slomoVignette = this.root.querySelector('#slomo-vignette')!;
+    this.intentPill = this.root.querySelector('#intent-pill')!;
+    this.intentMain = this.intentPill.querySelector('.intent-main')!;
+    this.intentSub = this.intentPill.querySelector('.intent-sub')!;
+    this.hudTop = this.root.querySelector('#hud-top')!;
+    this.hudBottom = this.root.querySelector('#hud-bottom')!;
+    this.radarWrap = this.root.querySelector('#radar-wrap')!;
+    this.radarCanvas = this.root.querySelector('#radar-canvas')!;
+
+    this.sbHomeSwatch = this.root.querySelector('#sb-home-swatch')!;
+    this.sbAwaySwatch = this.root.querySelector('#sb-away-swatch')!;
+    this.sbHomeCode = this.root.querySelector('#sb-home-code')!;
+    this.sbAwayCode = this.root.querySelector('#sb-away-code')!;
+    this.sbHomeScore = this.root.querySelector('#sb-home-score')!;
+    this.sbAwayScore = this.root.querySelector('#sb-away-score')!;
+    this.sbHalf = this.root.querySelector('#sb-half')!;
+    this.sbTime = this.root.querySelector('#sb-time')!;
+    this.sbDir = this.root.querySelector('#sb-dir')!;
+
+    this.camBtn = this.root.querySelector('#btn-cam')!;
+    this.muteBtn = this.root.querySelector('#btn-mute')!;
+    this.setPiecePill = this.root.querySelector('#set-piece-pill')!;
+    this.goalBanner = this.root.querySelector('#goal-banner')!;
+    this.goalBannerBar = this.root.querySelector('#gb-color')!;
+    this.goalBannerKicker = this.root.querySelector('#gb-kicker')!;
+    this.goalBannerTitle = this.root.querySelector('#gb-title')!;
+    this.goalBannerMeta = this.root.querySelector('#gb-meta')!;
+
+    this.shootoutBar = this.root.querySelector('#shootout-bar')!;
+    this.soHomeCode = this.root.querySelector('#so-home-code')!;
+    this.soAwayCode = this.root.querySelector('#so-away-code')!;
+    this.soHomeDots = this.root.querySelector('#so-home-dots')!;
+    this.soAwayDots = this.root.querySelector('#so-away-dots')!;
+    this.soPrompt = this.root.querySelector('#so-prompt')!;
+
+    this.bottomTip = this.root.querySelector('#bottom-tip')!;
+    this.drawPills = this.root.querySelector('#draw-pills')!;
+    this.defPills = this.root.querySelector('#def-pills')!;
+
+    this.preMatchOverlay = this.root.querySelector('#ov-prematch')!;
+    this.halfTimeOverlay = this.root.querySelector('#ov-halftime')!;
+    this.fullTimeOverlay = this.root.querySelector('#ov-fulltime')!;
+    this.pauseOverlay = this.root.querySelector('#ov-pause')!;
+
+    this.htScoreBox = this.root.querySelector('#ht-score')!;
+    this.htStatsBox = this.root.querySelector('#ht-stats')!;
+    this.htFormationRow = this.root.querySelector('#ht-formation')!;
+
+    this.ftTitle = this.root.querySelector('#ft-title')!;
+    this.ftScoreBox = this.root.querySelector('#ft-score')!;
+    this.ftStatsBox = this.root.querySelector('#ft-stats')!;
+    this.ftShootoutBtn = this.root.querySelector('#btn-shootout')!;
+
+    this.bindEvents();
+    this.syncPrefsUI();
+  }
+
+  private bindEvents(): void {
+    const selHome = this.root.querySelector('#sel-home') as HTMLSelectElement;
+    const selAway = this.root.querySelector('#sel-away') as HTMLSelectElement;
+    selHome.value = this.prefs.homeClubId;
+    selAway.value = this.prefs.awayClubId;
+
+    selHome.addEventListener('change', () => {
+      this.prefs.homeClubId = selHome.value;
+      this.cb.onUpdatePrefs({ homeClubId: selHome.value });
+    });
+    selAway.addEventListener('change', () => {
+      this.prefs.awayClubId = selAway.value;
+      this.cb.onUpdatePrefs({ awayClubId: selAway.value });
+    });
+
+    this.root.querySelectorAll('#pre-formation .chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const f = (btn as HTMLElement).dataset.form as FormationId;
+        this.prefs.homeFormation = f;
+        this.cb.onUpdatePrefs({ homeFormation: f });
+        this.syncPrefsUI();
+      });
+    });
+
+    this.htFormationRow.querySelectorAll('.chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const f = (btn as HTMLElement).dataset.form as FormationId;
+        this.prefs.homeFormation = f;
+        this.cb.onChangeFormation(f);
+        this.syncPrefsUI();
+      });
+    });
+
+    this.root.querySelectorAll('#pre-diff .chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const d = (btn as HTMLElement).dataset.diff as Difficulty;
+        this.prefs.difficulty = d;
+        this.cb.onUpdatePrefs({ difficulty: d });
+        this.syncPrefsUI();
+      });
+    });
+
+    const slomoBtn = this.root.querySelector('#pre-slomo')!;
+    slomoBtn.addEventListener('click', () => {
+      const order: SlowMoMode[] = ['smooth', 'freeze', 'fast'];
+      const next = order[(order.indexOf(this.prefs.slowMoMode) + 1) % order.length];
+      this.prefs.slowMoMode = next;
+      this.cb.onUpdatePrefs({ slowMoMode: next });
+      this.syncPrefsUI();
+    });
+
+    const offsideBtn = this.root.querySelector('#pre-offside')!;
+    offsideBtn.addEventListener('click', () => {
+      this.prefs.offsideEnabled = !this.prefs.offsideEnabled;
+      this.cb.onUpdatePrefs({ offsideEnabled: this.prefs.offsideEnabled });
+      this.syncPrefsUI();
+    });
+
+    this.root.querySelector('#btn-kickoff')!.addEventListener('click', () => this.cb.onStartMatch());
+    this.root.querySelector('#btn-2nd-half')!.addEventListener('click', () => this.cb.onStartSecondHalf());
+    this.ftShootoutBtn.addEventListener('click', () => this.cb.onStartShootout());
+    this.root.querySelector('#btn-rematch')!.addEventListener('click', () => this.cb.onStartMatch());
+    this.root.querySelector('#btn-ft-menu')!.addEventListener('click', () => this.cb.onMainMenu());
+    this.root.querySelector('#btn-resume')!.addEventListener('click', () => this.cb.onTogglePause());
+    this.root.querySelector('#btn-pause-restart')!.addEventListener('click', () => {
+      this.cb.onTogglePause();
+      this.cb.onStartMatch();
+    });
+    this.root.querySelector('#btn-pause-menu')!.addEventListener('click', () => {
+      this.cb.onTogglePause();
+      this.cb.onMainMenu();
+    });
+
+    this.camBtn.addEventListener('click', () => this.cb.onCycleCamera());
+    this.muteBtn.addEventListener('click', () => this.cb.onToggleMute());
+    this.root.querySelector('#btn-pause')!.addEventListener('click', () => this.cb.onTogglePause());
+
+    this.drawPills.querySelectorAll('.mode-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = (btn as HTMLElement).dataset.draw as DrawToolMode;
+        this.cb.onChangeDrawMode(mode);
+        this.setDrawModeActive(mode);
+      });
+    });
+
+    this.defPills.querySelectorAll('.mode-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const m = (btn as HTMLElement).dataset.ment as Mentality;
+        this.cb.onChangeMentality(m);
+        this.setMentalityActive(m);
+      });
+    });
+  }
+
+  private syncPrefsUI(): void {
+    this.root.querySelectorAll('#pre-formation .chip, #ht-formation .chip').forEach((b) => {
+      b.classList.toggle('active', (b as HTMLElement).dataset.form === this.prefs.homeFormation);
+    });
+    this.root.querySelectorAll('#pre-diff .chip').forEach((b) => {
+      b.classList.toggle('active', (b as HTMLElement).dataset.diff === this.prefs.difficulty);
+    });
+    const slomoLabel: Record<SlowMoMode, string> = {
+      smooth: 'Smooth Slow-Mo',
+      freeze: 'Freeze Draw',
+      fast: 'Fast Flow',
+    };
+    this.root.querySelector('#pre-slomo')!.textContent = slomoLabel[this.prefs.slowMoMode];
+    const offBtn = this.root.querySelector('#pre-offside')!;
+    offBtn.textContent = `Offside: ${this.prefs.offsideEnabled ? 'On' : 'Off'}`;
+    offBtn.classList.toggle('active', this.prefs.offsideEnabled);
+  }
+
+  setCameraLabel(mode: CameraMode): void {
+    const labels: Record<CameraMode, string> = {
+      broadcast: 'CAM · TV',
+      score: 'CAM · PRO',
+      tactical: 'CAM · HIGH',
+    };
+    this.camBtn.textContent = labels[mode];
+  }
+
+  setMuteLabel(muted: boolean): void {
+    this.muteBtn.textContent = muted ? 'MUTE' : 'SFX';
+  }
+
+  setDrawModeActive(mode: DrawToolMode): void {
+    this.drawPills.querySelectorAll('.mode-btn').forEach((b) => {
+      b.classList.toggle('active', (b as HTMLElement).dataset.draw === mode);
+    });
+  }
+
+  setMentalityActive(m: Mentality): void {
+    this.defPills.querySelectorAll('.mode-btn').forEach((b) => {
+      const active = (b as HTMLElement).dataset.ment === m;
+      b.classList.toggle('active', active);
+      b.classList.toggle('def', active);
+    });
+  }
+
+  setPaused(paused: boolean): void {
+    this.pauseOverlay.classList.toggle('visible', paused);
+  }
+
+  updateIntentPill(preview: DrawPreview | null, screenX: number, screenY: number): void {
+    if (!preview) {
+      this.intentPill.classList.remove('visible');
+      return;
+    }
+    this.intentPill.style.left = `${screenX}px`;
+    this.intentPill.style.top = `${screenY}px`;
+    this.intentMain.textContent = preview.label;
+    this.intentSub.textContent = preview.subLabel ?? '';
+    this.intentSub.style.display = preview.subLabel ? 'block' : 'none';
+    this.intentPill.classList.toggle('warn', !!(preview.isOffsideWarning || preview.isOverBar));
+    this.intentPill.classList.toggle('shot', preview.type === 'SHOT' || preview.type === 'SHOOTOUT_SHOT');
+    this.intentPill.classList.add('visible');
+  }
+
+  private renderStatsHtml(
+    h: MatchStats,
+    a: MatchStats,
+    homeColor: string,
+    awayColor: string,
+  ): string {
+    const totalPoss = Math.max(0.01, h.possessionTime + a.possessionTime);
+    const hPoss = Math.round((h.possessionTime / totalPoss) * 100);
+    const aPoss = 100 - hPoss;
+    const hAcc = h.passesAttempted > 0 ? Math.round((h.passesCompleted / h.passesAttempted) * 100) : 0;
+    const aAcc = a.passesAttempted > 0 ? Math.round((a.passesCompleted / a.passesAttempted) * 100) : 0;
+
+    const rows: Array<[string, string, string, number, number]> = [
+      ['Possession', `${hPoss}%`, `${aPoss}%`, hPoss, aPoss],
+      ['Shots (On Target)', `${h.shots} (${h.shotsOnTarget})`, `${a.shots} (${a.shotsOnTarget})`, h.shots, a.shots],
+      ['Pass Accuracy', `${hAcc}%`, `${aAcc}%`, hAcc, aAcc],
+      ['Tackles / Int.', `${h.tackles + h.interceptions}`, `${a.tackles + a.interceptions}`, h.tackles + h.interceptions, a.tackles + a.interceptions],
+      ['Saves', `${h.saves}`, `${a.saves}`, h.saves, a.saves],
+      ['xG', h.xg.toFixed(2), a.xg.toFixed(2), h.xg, a.xg],
+    ];
+
+    return rows
+      .map(([label, hTxt, aTxt, hVal, aVal]) => {
+        const sum = hVal + aVal;
+        const pct = sum > 0 ? (hVal / sum) * 100 : 50;
+        return `
+          <div class="stat-row">
+            <span style="text-align:left">${hTxt}</span>
+            <div class="stat-center">
+              <span class="stat-label">${label}</span>
+              <div class="stat-bar">
+                <div class="stat-bar-home" style="width:${pct}%; background:${homeColor}"></div>
+                <div class="stat-bar-away" style="background:${awayColor}"></div>
+              </div>
+            </div>
+            <span style="text-align:right">${aTxt}</span>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  update(snap: HudSnapshot): void {
+    const inLiveMatch =
+      snap.phase === 'PLAYING' ||
+      snap.phase === 'SET_PIECE' ||
+      snap.phase === 'GOAL_CELEBRATION' ||
+      snap.phase === 'SHOOTOUT';
+
+    this.preMatchOverlay.classList.toggle('visible', snap.phase === 'PRE_MATCH');
+    this.halfTimeOverlay.classList.toggle('visible', snap.phase === 'HALFTIME');
+    this.fullTimeOverlay.classList.toggle('visible', snap.phase === 'FULLTIME');
+    this.hudTop.classList.toggle('hidden', !inLiveMatch);
+    this.hudBottom.classList.toggle('hidden', !inLiveMatch || snap.phase === 'SHOOTOUT' || snap.phase === 'GOAL_CELEBRATION');
+    this.radarWrap.classList.toggle('hidden', !inLiveMatch || snap.phase === 'SHOOTOUT');
+
+    // Scorebug
+    this.sbHomeSwatch.style.background = snap.homeClub.kits.primary;
+    this.sbAwaySwatch.style.background = snap.awayActiveKit.primary;
+    this.sbHomeCode.textContent = snap.homeClub.shortCode;
+    this.sbAwayCode.textContent = snap.awayClub.shortCode;
+    this.sbHomeScore.textContent = String(snap.homeScore);
+    this.sbAwayScore.textContent = String(snap.awayScore);
+    this.sbHalf.textContent = snap.phase === 'SHOOTOUT' ? 'PENS' : snap.half === 1 ? '1ST' : '2ND';
+    this.sbTime.textContent = formatClock(snap.matchClock);
+    this.sbDir.textContent = snap.attackDirHome > 0 ? 'ATK →' : '← ATK';
+
+    // Slow-Mo vignette feedback
+    this.slomoVignette.classList.toggle('active', inLiveMatch && snap.slowMoFactor < 0.35);
+
+    // Set-piece pill
+    if (snap.setPiecePill) {
+      this.setPiecePill.textContent = snap.setPiecePill;
+      this.setPiecePill.classList.add('visible');
+    } else {
+      this.setPiecePill.classList.remove('visible');
+    }
+
+    // Contextual attack / defense bar
+    const attackingContext = snap.playerHasBall || snap.playerReceiving;
+    this.drawPills.classList.toggle('hidden', !attackingContext);
+    this.defPills.classList.toggle('hidden', attackingContext);
+    this.bottomTip.textContent = attackingContext
+      ? snap.playerReceiving && !snap.playerHasBall
+        ? '1-Touch Window: draw now to queue pass or volley!'
+        : 'Drag from ball to pass/curve/shoot · Drag teammate to make a run'
+      : 'Tap ball carrier to press · Drag defenders to mark or slide tackle';
+
+    // Goal banner
+    if (snap.goalBanner) {
+      this.goalBannerBar.style.background = snap.goalBanner.clubColor;
+      this.goalBannerKicker.textContent = snap.goalBanner.flairTag;
+      this.goalBannerTitle.textContent = snap.goalBanner.scorerName.toUpperCase();
+      this.goalBannerMeta.textContent = `${snap.goalBanner.clubCode} · #${snap.goalBanner.scorerNumber} · ${snap.goalBanner.minuteText}`;
+      this.goalBanner.classList.add('visible');
+    } else {
+      this.goalBanner.classList.remove('visible');
+    }
+
+    // Shootout bar
+    if (snap.phase === 'SHOOTOUT' && snap.shootout) {
+      this.shootoutBar.classList.add('visible');
+      this.soHomeCode.textContent = snap.homeClub.shortCode;
+      this.soAwayCode.textContent = snap.awayClub.shortCode;
+      const dotsHtml = (arr: boolean[]) =>
+        [0, 1, 2, 3, 4]
+          .map((i) => {
+            const cls = i >= arr.length ? '' : arr[i] ? 'goal' : 'miss';
+            return `<span class="so-dot ${cls}"></span>`;
+          })
+          .join('');
+      this.soHomeDots.innerHTML = dotsHtml(snap.shootout.kicksHome);
+      this.soAwayDots.innerHTML = dotsHtml(snap.shootout.kicksAway);
+      this.soPrompt.textContent =
+        snap.shootout.phase === 'RESULT'
+          ? snap.shootout.lastResultText
+          : snap.shootout.turnSide === 'home'
+            ? 'YOUR PENALTY · Draw a curved shot into the goal!'
+            : 'SAVE IT · Swipe left, center, or right to dive!';
+    } else {
+      this.shootoutBar.classList.remove('visible');
+    }
+
+    // Halftime modal content
+    if (snap.phase === 'HALFTIME') {
+      const scoreHtml = `
+        <div class="modal-club"><span class="sb-swatch" style="background:${snap.homeClub.kits.primary}"></span>${snap.homeClub.shortCode}</div>
+        <span>${snap.homeScore} - ${snap.awayScore}</span>
+        <div class="modal-club">${snap.awayClub.shortCode}<span class="sb-swatch" style="background:${snap.awayActiveKit.primary}"></span></div>
+      `;
+      this.htScoreBox.innerHTML = scoreHtml;
+      this.htStatsBox.innerHTML = this.renderStatsHtml(
+        snap.homeStats,
+        snap.awayStats,
+        snap.homeClub.kits.primary,
+        snap.awayActiveKit.primary,
+      );
+    }
+
+    // Fulltime modal content
+    if (snap.phase === 'FULLTIME') {
+      let titleText = 'Full Time';
+      if (snap.shootout?.winner) {
+        titleText = snap.shootout.winner === 'home'
+          ? `${snap.homeClub.name} Win on Penalties!`
+          : `${snap.awayClub.name} Win on Penalties`;
+      } else if (snap.homeScore > snap.awayScore) {
+        titleText = `Victory · ${snap.homeClub.name}!`;
+      } else if (snap.awayScore > snap.homeScore) {
+        titleText = `${snap.awayClub.name} Win`;
+      } else {
+        titleText = 'Draw · Full Time';
+      }
+      this.ftTitle.textContent = titleText;
+      this.ftScoreBox.innerHTML = `
+        <div class="modal-club"><span class="sb-swatch" style="background:${snap.homeClub.kits.primary}"></span>${snap.homeClub.shortCode}</div>
+        <span>${snap.homeScore} - ${snap.awayScore}</span>
+        <div class="modal-club">${snap.awayClub.shortCode}<span class="sb-swatch" style="background:${snap.awayActiveKit.primary}"></span></div>
+      `;
+      this.ftStatsBox.innerHTML = this.renderStatsHtml(
+        snap.homeStats,
+        snap.awayStats,
+        snap.homeClub.kits.primary,
+        snap.awayActiveKit.primary,
+      );
+      const isTie = snap.homeScore === snap.awayScore && !snap.shootout?.winner;
+      this.ftShootoutBtn.classList.toggle('hidden', !isTie);
+    }
+  }
+}
