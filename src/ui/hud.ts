@@ -7,9 +7,11 @@ import type {
   DrawToolMode,
   FormationId,
   HudSnapshot,
+  LobbyState,
   MatchConfigPrefs,
   MatchStats,
   Mentality,
+  PvpTempo,
   SlowMoMode,
 } from '../types/game';
 
@@ -25,6 +27,18 @@ export interface HudCallbacks {
   onChangeMentality: (m: Mentality) => void;
   onChangeFormation: (f: FormationId) => void;
   onUpdatePrefs: (patch: Partial<MatchConfigPrefs>) => void;
+  onHostRoom: () => void;
+  onJoinRoom: (code: string) => void;
+  onLeaveRoom: () => void;
+  onStartOnlineMatch: () => void;
+  onUpdateLobby: (patch: {
+    homeClubId?: string;
+    awayClubId?: string;
+    homeFormation?: FormationId;
+    awayFormation?: FormationId;
+    pvpTempo?: PvpTempo;
+    offsideEnabled?: boolean;
+  }) => void;
 }
 
 function formatClock(sec: number): string {
@@ -49,6 +63,8 @@ export class GameHud {
   private radarWrap!: HTMLElement;
   private radarCanvas!: HTMLCanvasElement;
 
+  private sbHomeTeam!: HTMLElement;
+  private sbAwayTeam!: HTMLElement;
   private sbHomeSwatch!: HTMLElement;
   private sbAwaySwatch!: HTMLElement;
   private sbHomeCode!: HTMLElement;
@@ -58,6 +74,42 @@ export class GameHud {
   private sbHalf!: HTMLElement;
   private sbTime!: HTMLElement;
   private sbDir!: HTMLElement;
+  private p2pBadge!: HTMLElement;
+  private disconnectBanner!: HTMLElement;
+  private disconnectText!: HTMLElement;
+
+  // Online Lobby UI refs
+  private tabSolo!: HTMLButtonElement;
+  private tabOnline!: HTMLButtonElement;
+  private soloPane!: HTMLElement;
+  private onlinePane!: HTMLElement;
+  private lobbyIdle!: HTMLElement;
+  private lobbyRoom!: HTMLElement;
+  private joinCodeInput!: HTMLInputElement;
+  private lobbyIdleStatus!: HTMLElement;
+  private lobbyCodeVal!: HTMLElement;
+  private lobbyStatusDot!: HTMLElement;
+  private lobbyStatusText!: HTMLElement;
+  private lobbySelHome!: HTMLSelectElement;
+  private lobbySelAway!: HTMLSelectElement;
+  private lobbyTempoBtn!: HTMLButtonElement;
+  private lobbyOffsideBtn!: HTMLButtonElement;
+  private lobbyHostActions!: HTMLElement;
+  private lobbyGuestWait!: HTMLElement;
+  private btnStartOnline!: HTMLButtonElement;
+  private btnCopyCode!: HTMLButtonElement;
+  private btnCopyLink!: HTMLButtonElement;
+  private btn2ndHalf!: HTMLButtonElement;
+  private htWaitPill!: HTMLElement;
+  private btnRematch!: HTMLButtonElement;
+  private ftWaitPill!: HTMLElement;
+  private ftMenuBtn!: HTMLButtonElement;
+  private btnPauseRestart!: HTMLButtonElement;
+  private btnPauseMenu!: HTMLButtonElement;
+  private currentRoomCode = '';
+  private currentLocalFormation: FormationId = '4-3-3';
+  private lastPingKey = '';
+  private lastLocalSideKey = '';
 
   private camBtn!: HTMLButtonElement;
   private muteBtn!: HTMLButtonElement;
@@ -142,7 +194,7 @@ export class GameHud {
 
       <div id="hud-top" class="hidden">
         <div class="scorebug">
-          <div class="sb-team">
+          <div class="sb-team" id="sb-home-team">
             <span class="sb-swatch" id="sb-home-swatch"></span>
             <span id="sb-home-code">ALB</span>
           </div>
@@ -151,7 +203,7 @@ export class GameHud {
             <span class="sb-sep">-</span>
             <span id="sb-away-score">0</span>
           </div>
-          <div class="sb-team">
+          <div class="sb-team" id="sb-away-team">
             <span id="sb-away-code">CRM</span>
             <span class="sb-swatch" id="sb-away-swatch"></span>
           </div>
@@ -162,10 +214,16 @@ export class GameHud {
           </div>
         </div>
         <div class="hud-actions">
+          <span class="p2p-badge hidden" id="p2p-badge">P2P</span>
           <button class="icon-btn" id="btn-cam" title="Switch Camera (C)">CAM</button>
           <button class="icon-btn" id="btn-mute" title="Toggle Audio">SFX</button>
           <button class="icon-btn" id="btn-pause" title="Pause (Esc)">II</button>
         </div>
+      </div>
+
+      <div id="disconnect-banner">
+        <span id="disconnect-text">Opponent disconnected.</span>
+        <button class="copy-btn" id="btn-disc-menu">Back to Menu</button>
       </div>
 
       <div id="set-piece-pill"></div>
@@ -215,43 +273,115 @@ export class GameHud {
           <h1 class="brand-title">PITCHLINE XI</h1>
           <p class="brand-sub">5-minute full-pitch matches · Curve passes, command runs &amp; score top bins</p>
 
-          <div class="setup-grid">
-            <div class="field">
-              <label for="sel-home">Your Club (Home)</label>
-              <select id="sel-home">${clubOptions}</select>
-            </div>
-            <div class="field">
-              <label for="sel-away">Opponent (Computer)</label>
-              <select id="sel-away">${clubOptions}</select>
-            </div>
+          <div class="mode-tabs">
+            <button class="mode-tab active" id="tab-solo">vs Computer</button>
+            <button class="mode-tab" id="tab-online">Play a Friend (1v1)</button>
           </div>
 
-          <div class="field" style="margin-bottom: 10px;">
-            <label>Formation</label>
-            <div class="chip-row" id="pre-formation">
-              ${FORMATION_IDS.map((f) => `<button class="chip" data-form="${f}">${f}</button>`).join('')}
-            </div>
-          </div>
-
-          <div class="setup-grid">
-            <div class="field">
-              <label>Difficulty</label>
-              <div class="chip-row" id="pre-diff">
-                <button class="chip" data-diff="club">Club</button>
-                <button class="chip" data-diff="pro">Pro</button>
-                <button class="chip" data-diff="world-class">Elite</button>
+          <div id="solo-pane">
+            <div class="setup-grid">
+              <div class="field">
+                <label for="sel-home">Your Club (Home)</label>
+                <select id="sel-home">${clubOptions}</select>
+              </div>
+              <div class="field">
+                <label for="sel-away">Opponent (Computer)</label>
+                <select id="sel-away">${clubOptions}</select>
               </div>
             </div>
-            <div class="field">
-              <label>Slow-Mo &amp; Offside</label>
-              <div class="chip-row">
-                <button class="chip" id="pre-slomo">Smooth</button>
-                <button class="chip" id="pre-offside">Offside: On</button>
+
+            <div class="field" style="margin-bottom: 10px;">
+              <label>Formation</label>
+              <div class="chip-row" id="pre-formation">
+                ${FORMATION_IDS.map((f) => `<button class="chip" data-form="${f}">${f}</button>`).join('')}
               </div>
             </div>
+
+            <div class="setup-grid">
+              <div class="field">
+                <label>Difficulty</label>
+                <div class="chip-row" id="pre-diff">
+                  <button class="chip" data-diff="club">Club</button>
+                  <button class="chip" data-diff="pro">Pro</button>
+                  <button class="chip" data-diff="world-class">Elite</button>
+                </div>
+              </div>
+              <div class="field">
+                <label>Slow-Mo &amp; Offside</label>
+                <div class="chip-row">
+                  <button class="chip" id="pre-slomo">Smooth</button>
+                  <button class="chip" id="pre-offside">Offside: On</button>
+                </div>
+              </div>
+            </div>
+
+            <button class="primary-btn" id="btn-kickoff">Kick Off (5:00)</button>
           </div>
 
-          <button class="primary-btn" id="btn-kickoff">Kick Off (5:00)</button>
+          <div id="online-pane" class="hidden">
+            <div id="lobby-idle">
+              <button class="primary-btn" id="btn-host-room" style="margin-top: 2px;">Host a Match (Create Code)</button>
+              <div class="field" style="margin-top: 14px;">
+                <label for="join-code-input">Or join a friend's 6-character code</label>
+                <div class="join-row">
+                  <input class="code-input" id="join-code-input" type="text" maxlength="6" placeholder="K9P4MX" autocomplete="off" spellcheck="false" />
+                  <button class="secondary-btn" id="btn-join-room" style="width: auto; margin-top: 0; padding: 0 22px;">Join</button>
+                </div>
+              </div>
+              <div id="lobby-idle-status" style="margin-top: 10px; font-size: 12px; color: #fda4af; text-align: center; min-height: 16px;"></div>
+              <p style="margin-top: 8px; font-size: 11px; color: var(--text-dim); text-align: center; line-height: 1.4;">
+                Direct peer-to-peer WebRTC — no account or game server required. Works best on home Wi-Fi or regular broadband.
+              </p>
+            </div>
+
+            <div id="lobby-room" class="hidden">
+              <div class="code-card">
+                <div class="code-label">Match Join Code</div>
+                <div class="code-value" id="lobby-code-val">------</div>
+                <div class="copy-row">
+                  <button class="copy-btn" id="btn-copy-code">Copy Code</button>
+                  <button class="copy-btn" id="btn-copy-link">Copy Invite Link</button>
+                </div>
+              </div>
+
+              <div class="conn-status">
+                <span class="conn-dot waiting" id="lobby-status-dot"></span>
+                <span id="lobby-status-text">Waiting for friend...</span>
+              </div>
+
+              <div class="setup-grid">
+                <div class="field">
+                  <label for="lobby-sel-home">Host Club (Home)</label>
+                  <select id="lobby-sel-home">${clubOptions}</select>
+                </div>
+                <div class="field">
+                  <label for="lobby-sel-away">Guest Club (Away)</label>
+                  <select id="lobby-sel-away">${clubOptions}</select>
+                </div>
+              </div>
+
+              <div class="field" style="margin-bottom: 10px;">
+                <label id="lobby-form-label">Your Formation</label>
+                <div class="chip-row" id="lobby-formation">
+                  ${FORMATION_IDS.map((f) => `<button class="chip" data-form="${f}">${f}</button>`).join('')}
+                </div>
+              </div>
+
+              <div class="field" style="margin-bottom: 6px;">
+                <label>Match Rules (Host Controls)</label>
+                <div class="chip-row">
+                  <button class="chip" id="lobby-tempo">Tactical Slow-Mo</button>
+                  <button class="chip" id="lobby-offside">Offside: On</button>
+                </div>
+              </div>
+
+              <div id="lobby-host-actions">
+                <button class="primary-btn" id="btn-start-online" disabled>Kick Off Online Match (5:00)</button>
+              </div>
+              <div id="lobby-guest-wait" class="wait-pill hidden">Waiting for Host to kick off...</div>
+              <button class="secondary-btn" id="btn-leave-room">Leave Room</button>
+            </div>
+          </div>
 
           <div class="guide-strip">
             <div class="guide-item">
@@ -283,6 +413,7 @@ export class GameHud {
             </div>
           </div>
           <button class="primary-btn" id="btn-2nd-half">Start 2nd Half (2:30)</button>
+          <div class="wait-pill hidden" id="ht-wait-pill">Waiting for Host to start 2nd half...</div>
         </div>
       </div>
 
@@ -294,6 +425,7 @@ export class GameHud {
           <div id="ft-stats"></div>
           <button class="primary-btn hidden" id="btn-shootout">Penalty Shootout</button>
           <button class="primary-btn" id="btn-rematch">Rematch</button>
+          <div class="wait-pill hidden" id="ft-wait-pill">Waiting for Host...</div>
           <button class="secondary-btn" id="btn-ft-menu">Back to Menu</button>
         </div>
       </div>
@@ -319,6 +451,8 @@ export class GameHud {
     this.radarWrap = this.root.querySelector('#radar-wrap')!;
     this.radarCanvas = this.root.querySelector('#radar-canvas')!;
 
+    this.sbHomeTeam = this.root.querySelector('#sb-home-team')!;
+    this.sbAwayTeam = this.root.querySelector('#sb-away-team')!;
     this.sbHomeSwatch = this.root.querySelector('#sb-home-swatch')!;
     this.sbAwaySwatch = this.root.querySelector('#sb-away-swatch')!;
     this.sbHomeCode = this.root.querySelector('#sb-home-code')!;
@@ -328,6 +462,37 @@ export class GameHud {
     this.sbHalf = this.root.querySelector('#sb-half')!;
     this.sbTime = this.root.querySelector('#sb-time')!;
     this.sbDir = this.root.querySelector('#sb-dir')!;
+    this.p2pBadge = this.root.querySelector('#p2p-badge')!;
+    this.disconnectBanner = this.root.querySelector('#disconnect-banner')!;
+    this.disconnectText = this.root.querySelector('#disconnect-text')!;
+
+    this.tabSolo = this.root.querySelector('#tab-solo')!;
+    this.tabOnline = this.root.querySelector('#tab-online')!;
+    this.soloPane = this.root.querySelector('#solo-pane')!;
+    this.onlinePane = this.root.querySelector('#online-pane')!;
+    this.lobbyIdle = this.root.querySelector('#lobby-idle')!;
+    this.lobbyRoom = this.root.querySelector('#lobby-room')!;
+    this.joinCodeInput = this.root.querySelector('#join-code-input')!;
+    this.lobbyIdleStatus = this.root.querySelector('#lobby-idle-status')!;
+    this.lobbyCodeVal = this.root.querySelector('#lobby-code-val')!;
+    this.lobbyStatusDot = this.root.querySelector('#lobby-status-dot')!;
+    this.lobbyStatusText = this.root.querySelector('#lobby-status-text')!;
+    this.lobbySelHome = this.root.querySelector('#lobby-sel-home')!;
+    this.lobbySelAway = this.root.querySelector('#lobby-sel-away')!;
+    this.lobbyTempoBtn = this.root.querySelector('#lobby-tempo')!;
+    this.lobbyOffsideBtn = this.root.querySelector('#lobby-offside')!;
+    this.lobbyHostActions = this.root.querySelector('#lobby-host-actions')!;
+    this.lobbyGuestWait = this.root.querySelector('#lobby-guest-wait')!;
+    this.btnStartOnline = this.root.querySelector('#btn-start-online')!;
+    this.btnCopyCode = this.root.querySelector('#btn-copy-code')!;
+    this.btnCopyLink = this.root.querySelector('#btn-copy-link')!;
+    this.btn2ndHalf = this.root.querySelector('#btn-2nd-half')!;
+    this.htWaitPill = this.root.querySelector('#ht-wait-pill')!;
+    this.btnRematch = this.root.querySelector('#btn-rematch')!;
+    this.ftWaitPill = this.root.querySelector('#ft-wait-pill')!;
+    this.ftMenuBtn = this.root.querySelector('#btn-ft-menu')!;
+    this.btnPauseRestart = this.root.querySelector('#btn-pause-restart')!;
+    this.btnPauseMenu = this.root.querySelector('#btn-pause-menu')!;
 
     this.camBtn = this.root.querySelector('#btn-cam')!;
     this.muteBtn = this.root.querySelector('#btn-mute')!;
@@ -459,6 +624,142 @@ export class GameHud {
         this.setMentalityActive(m);
       });
     });
+
+    // Mode tabs (vs Computer / Play a Friend)
+    this.tabSolo.addEventListener('click', () => this.showOnlineTab(false));
+    this.tabOnline.addEventListener('click', () => this.showOnlineTab(true));
+
+    // Online Lobby actions
+    this.root.querySelector('#btn-host-room')!.addEventListener('click', () => this.cb.onHostRoom());
+    this.root.querySelector('#btn-join-room')!.addEventListener('click', () => {
+      this.cb.onJoinRoom(this.joinCodeInput.value);
+    });
+    this.joinCodeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') this.cb.onJoinRoom(this.joinCodeInput.value);
+    });
+    this.joinCodeInput.addEventListener('input', () => {
+      this.joinCodeInput.value = this.joinCodeInput.value
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '')
+        .slice(0, 6);
+    });
+    this.root.querySelector('#btn-leave-room')!.addEventListener('click', () => this.cb.onLeaveRoom());
+    this.btnStartOnline.addEventListener('click', () => this.cb.onStartOnlineMatch());
+    this.root.querySelector('#btn-disc-menu')!.addEventListener('click', () => this.cb.onLeaveRoom());
+
+    const flashCopy = (btn: HTMLButtonElement, text: string, defaultLabel: string) => {
+      navigator.clipboard?.writeText(text).catch(() => {});
+      btn.textContent = 'Copied!';
+      window.setTimeout(() => {
+        btn.textContent = defaultLabel;
+      }, 1400);
+    };
+    this.btnCopyCode.addEventListener('click', () => {
+      if (this.currentRoomCode) flashCopy(this.btnCopyCode, this.currentRoomCode, 'Copy Code');
+    });
+    this.btnCopyLink.addEventListener('click', () => {
+      if (!this.currentRoomCode) return;
+      const base = `${window.location.origin}${window.location.pathname}`;
+      flashCopy(this.btnCopyLink, `${base}?join=${this.currentRoomCode}`, 'Copy Invite Link');
+    });
+
+    this.lobbySelHome.addEventListener('change', () => {
+      this.cb.onUpdateLobby({ homeClubId: this.lobbySelHome.value });
+    });
+    this.lobbySelAway.addEventListener('change', () => {
+      this.cb.onUpdateLobby({ awayClubId: this.lobbySelAway.value });
+    });
+    this.root.querySelectorAll('#lobby-formation .chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const f = (btn as HTMLElement).dataset.form as FormationId;
+        if (this.lobbySelHome.disabled) {
+          this.cb.onUpdateLobby({ awayFormation: f });
+        } else {
+          this.cb.onUpdateLobby({ homeFormation: f });
+        }
+      });
+    });
+    this.lobbyTempoBtn.addEventListener('click', () => {
+      const next: PvpTempo = this.lobbyTempoBtn.dataset.tempo === 'live' ? 'tactical' : 'live';
+      this.cb.onUpdateLobby({ pvpTempo: next });
+    });
+    this.lobbyOffsideBtn.addEventListener('click', () => {
+      const currentlyOn = this.lobbyOffsideBtn.dataset.on === '1';
+      this.cb.onUpdateLobby({ offsideEnabled: !currentlyOn });
+    });
+  }
+
+  showOnlineTab(online: boolean): void {
+    this.tabSolo.classList.toggle('active', !online);
+    this.tabOnline.classList.toggle('active', online);
+    this.soloPane.classList.toggle('hidden', online);
+    this.onlinePane.classList.toggle('hidden', !online);
+  }
+
+  setJoinCodeInput(code: string): void {
+    this.joinCodeInput.value = code;
+  }
+
+  showDisconnectBanner(text: string | null): void {
+    if (text) {
+      this.disconnectText.textContent = text;
+      this.disconnectBanner.classList.add('visible');
+    } else {
+      this.disconnectBanner.classList.remove('visible');
+    }
+  }
+
+  updateLobby(state: LobbyState): void {
+    this.currentRoomCode = state.roomCode;
+    const inRoom = state.role === 'host' || state.role === 'guest';
+    this.lobbyIdle.classList.toggle('hidden', inRoom);
+    this.lobbyRoom.classList.toggle('hidden', !inRoom);
+
+    if (!inRoom) {
+      this.lobbyIdleStatus.textContent =
+        state.status === 'error' || state.status === 'disconnected' ? state.statusText : '';
+      return;
+    }
+
+    const isHost = state.role === 'host';
+    this.lobbyCodeVal.textContent = state.roomCode || '------';
+    this.lobbyStatusDot.className = `conn-dot ${state.status}`;
+    this.lobbyStatusText.textContent =
+      state.status === 'connected' && state.pingMs !== null
+        ? `Connected via P2P · ${state.pingMs}ms`
+        : state.statusText;
+
+    this.lobbySelHome.value = state.homeClubId;
+    this.lobbySelAway.value = state.awayClubId;
+    this.lobbySelHome.disabled = !isHost;
+    this.lobbySelAway.disabled = isHost;
+
+    const myForm = isHost ? state.homeFormation : state.awayFormation;
+    this.root.querySelector('#lobby-form-label')!.textContent = isHost
+      ? 'Your Formation (Host · Home)'
+      : 'Your Formation (Guest · Away)';
+    this.root.querySelectorAll('#lobby-formation .chip').forEach((b) => {
+      b.classList.toggle('active', (b as HTMLElement).dataset.form === myForm);
+    });
+
+    this.lobbyTempoBtn.dataset.tempo = state.pvpTempo;
+    this.lobbyTempoBtn.textContent =
+      state.pvpTempo === 'tactical' ? 'Tempo: Tactical Slow-Mo' : 'Tempo: Live Real-Time';
+    this.lobbyTempoBtn.classList.toggle('active', state.pvpTempo === 'tactical');
+    this.lobbyTempoBtn.disabled = !isHost;
+
+    this.lobbyOffsideBtn.dataset.on = state.offsideEnabled ? '1' : '0';
+    this.lobbyOffsideBtn.textContent = `Offside: ${state.offsideEnabled ? 'On' : 'Off'}`;
+    this.lobbyOffsideBtn.classList.toggle('active', state.offsideEnabled);
+    this.lobbyOffsideBtn.disabled = !isHost;
+
+    this.lobbyHostActions.classList.toggle('hidden', !isHost);
+    this.lobbyGuestWait.classList.toggle('hidden', isHost);
+    this.btnStartOnline.disabled = state.status !== 'connected';
+    this.lobbyGuestWait.textContent =
+      state.status === 'connected'
+        ? 'Connected — waiting for Host to kick off...'
+        : state.statusText;
   }
 
   private syncPrefsUI(): void {
@@ -639,9 +940,28 @@ export class GameHud {
       this.sbTime.textContent = formatClock(clockSec);
       this.lastClockSec = clockSec;
     }
-    if (snap.attackDirHome !== this.lastAttackDir) {
-      this.sbDir.textContent = snap.attackDirHome > 0 ? 'ATK →' : '← ATK';
-      this.lastAttackDir = snap.attackDirHome;
+    if (snap.attackDirLocal !== this.lastAttackDir) {
+      this.sbDir.textContent = snap.attackDirLocal > 0 ? 'ATK →' : '← ATK';
+      this.lastAttackDir = snap.attackDirLocal;
+    }
+    const localSideKey = `${snap.netRole}|${snap.localSide}`;
+    if (localSideKey !== this.lastLocalSideKey) {
+      this.sbHomeTeam.classList.toggle('local-side', snap.netRole !== 'offline' && snap.localSide === 'home');
+      this.sbAwayTeam.classList.toggle('local-side', snap.netRole !== 'offline' && snap.localSide === 'away');
+      this.btnPauseRestart.classList.toggle('hidden', snap.netRole === 'guest');
+      this.btnPauseMenu.textContent = snap.netRole !== 'offline' ? 'Leave Online Match' : 'Quit to Menu';
+      this.ftMenuBtn.textContent = snap.netRole !== 'offline' ? 'Leave Online Match' : 'Back to Menu';
+      this.lastLocalSideKey = localSideKey;
+    }
+    const pingKey = snap.netRole === 'offline' ? 'off' : `${snap.pingMs ?? ''}`;
+    if (pingKey !== this.lastPingKey) {
+      if (snap.netRole === 'offline') {
+        this.p2pBadge.classList.add('hidden');
+      } else {
+        this.p2pBadge.classList.remove('hidden');
+        this.p2pBadge.textContent = snap.pingMs !== null ? `P2P · ${snap.pingMs}ms` : 'P2P';
+      }
+      this.lastPingKey = pingKey;
     }
 
     // Slow-Mo vignette feedback
@@ -705,7 +1025,9 @@ export class GameHud {
     // Shootout bar (only rebuild dots when shootout state changes)
     if (snap.phase === 'SHOOTOUT' && snap.shootout) {
       const so = snap.shootout;
-      const soKey = `${snap.homeClub.shortCode}|${snap.awayClub.shortCode}|${so.kicksHome.join(',')}|${so.kicksAway.join(',')}|${so.phase}|${so.turnSide}|${so.lastResultText}`;
+      const isKicking = so.turnSide === snap.localSide;
+      const myLocked = isKicking ? Boolean(so.kickerLocked) : Boolean(so.keeperLocked);
+      const soKey = `${snap.homeClub.shortCode}|${snap.awayClub.shortCode}|${so.kicksHome.join(',')}|${so.kicksAway.join(',')}|${so.phase}|${so.turnSide}|${so.lastResultText}|${snap.localSide}|${myLocked}`;
       if (soKey !== this.lastShootoutKey) {
         this.shootoutBar.classList.add('visible');
         this.soHomeCode.textContent = snap.homeClub.shortCode;
@@ -722,9 +1044,11 @@ export class GameHud {
         this.soPrompt.textContent =
           so.phase === 'RESULT'
             ? so.lastResultText
-            : so.turnSide === 'home'
-              ? 'YOUR PENALTY · Draw a curved shot into the goal!'
-              : 'SAVE IT · Swipe left, center, or right to dive!';
+            : myLocked && snap.awayIsHuman
+              ? 'LOCKED IN · Waiting for opponent...'
+              : isKicking
+                ? 'YOUR PENALTY · Draw a curved shot into the goal!'
+                : 'SAVE IT · Swipe left, center, or right to dive!';
         this.lastShootoutKey = soKey;
       }
     } else if (this.lastShootoutKey !== '') {
@@ -734,7 +1058,8 @@ export class GameHud {
 
     // Halftime modal content (render once on entry!)
     if (snap.phase === 'HALFTIME') {
-      const key = `HT|${snap.homeScore}|${snap.awayScore}|${snap.homeClub.shortCode}|${snap.awayClub.shortCode}`;
+      const isGuest = snap.netRole === 'guest';
+      const key = `HT|${snap.homeScore}|${snap.awayScore}|${snap.homeClub.shortCode}|${snap.awayClub.shortCode}|${snap.netRole}|${snap.localFormation}`;
       if (key !== this.renderedModalKey) {
         this.htScoreBox.innerHTML = `
           <div class="modal-club"><span class="sb-swatch" style="background:${homeColor}"></span>${snap.homeClub.shortCode}</div>
@@ -747,11 +1072,18 @@ export class GameHud {
           homeColor,
           awayColor,
         );
+        this.currentLocalFormation = snap.localFormation;
+        this.htFormationRow.querySelectorAll('.chip').forEach((b) => {
+          b.classList.toggle('active', (b as HTMLElement).dataset.form === this.currentLocalFormation);
+        });
+        this.btn2ndHalf.classList.toggle('hidden', isGuest);
+        this.htWaitPill.classList.toggle('hidden', !isGuest);
         this.renderedModalKey = key;
       }
     } else if (snap.phase === 'FULLTIME') {
       // Fulltime modal content (render once on entry!)
-      const key = `FT|${snap.homeScore}|${snap.awayScore}|${snap.shootout?.winner ?? ''}|${snap.homeClub.shortCode}|${snap.awayClub.shortCode}`;
+      const isGuest = snap.netRole === 'guest';
+      const key = `FT|${snap.homeScore}|${snap.awayScore}|${snap.shootout?.winner ?? ''}|${snap.homeClub.shortCode}|${snap.awayClub.shortCode}|${snap.netRole}`;
       if (key !== this.renderedModalKey) {
         let titleText = 'Full Time';
         if (snap.shootout?.winner) {
@@ -778,7 +1110,9 @@ export class GameHud {
           awayColor,
         );
         const isTie = snap.homeScore === snap.awayScore && !snap.shootout?.winner;
-        this.ftShootoutBtn.classList.toggle('hidden', !isTie);
+        this.ftShootoutBtn.classList.toggle('hidden', !isTie || isGuest);
+        this.btnRematch.classList.toggle('hidden', isGuest);
+        this.ftWaitPill.classList.toggle('hidden', !isGuest);
         this.renderedModalKey = key;
       }
     } else if (this.renderedModalKey !== '') {

@@ -240,7 +240,7 @@ function updateGoalkeeperTarget(
   const ownGoalX = -HALF_LENGTH * attackDir;
   const ballPos = sim.ball.pos;
   const diffParams = DIFFICULTY_PARAMS[sim.config.difficulty];
-  const isHomeGK = gk.side === 'home';
+  const isHomeGK = gk.side === 'home' || sim.awayIsHuman;
   const reflexFactor = (gk.stats.reflexes / 86) * (isHomeGK ? 0.96 : diffParams.gkReflexScale);
 
   // If ball is a fast incoming shot toward our goal, compute goal-line intercept and dive!

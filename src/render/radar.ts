@@ -1,5 +1,6 @@
 import { HALF_LENGTH, HALF_WIDTH, PITCH_LENGTH, PITCH_WIDTH } from '../engine/constants';
 import type { MatchSimulation } from '../engine/simulation';
+import type { TeamSide } from '../types/game';
 
 /**
  * Compact crisp 2D tactical minimap showing all 22 players, ball,
@@ -57,7 +58,7 @@ export class TacticalRadar {
     ctx.strokeRect(W - pad - penW, sz(0) - penH / 2, penW, penH);
   }
 
-  render(sim: MatchSimulation): void {
+  render(sim: MatchSimulation, localSide: TeamSide = 'home'): void {
     const W = this.canvas.width;
     const H = this.canvas.height;
     const ctx = this.ctx;
@@ -71,9 +72,10 @@ export class TacticalRadar {
     ctx.clearRect(0, 0, W, H);
     ctx.drawImage(this.bgCanvas, 0, 0);
 
-    // Active manual run lines
+    // Active manual run lines (private to localSide)
     ctx.lineWidth = 1.3;
-    for (const p of sim.homePlayers) {
+    const ownList = localSide === 'home' ? sim.homePlayers : sim.awayPlayers;
+    for (const p of ownList) {
       if (!p.manualOrder || sim.clock >= p.manualOrder.expiresAt) continue;
       const last = p.manualOrder.path[p.manualOrder.path.length - 1];
       if (!last) continue;

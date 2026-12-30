@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GOAL_HEIGHT, HALF_WIDTH } from '../engine/constants';
 import { getOffsideLineX } from '../engine/physics';
 import type { MatchSimulation } from '../engine/simulation';
-import type { DrawPreview, Vec3 } from '../types/game';
+import type { DrawPreview, TeamSide, Vec3 } from '../types/game';
 
 const MAX_RIBBON_PTS = 48;
 const MAX_DOTS = 20;
@@ -215,11 +215,17 @@ export class TrajectoryView {
     }
   }
 
-  update(sim: MatchSimulation, preview: DrawPreview | null, elapsed: number): void {
-    // Update persistent manual order arrows first
+  update(
+    sim: MatchSimulation,
+    preview: DrawPreview | null,
+    elapsed: number,
+    localSide: TeamSide = 'home',
+  ): void {
+    // Update persistent manual order arrows first (only show localSide's private tactics!)
     let runIdx = 0;
-    for (const p of sim.players) {
-      if (p.side !== 'home' || !p.manualOrder || runIdx >= MAX_RUN_LINES) continue;
+    const ownList = localSide === 'home' ? sim.homePlayers : sim.awayPlayers;
+    for (const p of ownList) {
+      if (!p.manualOrder || runIdx >= MAX_RUN_LINES) continue;
       if (sim.clock >= p.manualOrder.expiresAt) continue;
       const slot = this.runLines[runIdx++];
       slot.mat.color.setHex(
@@ -405,13 +411,14 @@ export class TrajectoryView {
     }
 
     // Offside line when aiming a forward pass in open play
+    const localAtkDir = sim.getAttackDir(localSide);
     if (
       sim.config.offsideEnabled &&
       sim.phase === 'PLAYING' &&
       (preview.type === 'PASS' || preview.type === 'THROUGH_BALL' || preview.type === 'LOFT') &&
-      preview.end.x * sim.attackDirHome > -5
+      preview.end.x * localAtkDir > -5
     ) {
-      const lineX = getOffsideLineX(sim.players, 'home', sim.attackDirHome, sim.ball.pos.x);
+      const lineX = getOffsideLineX(sim.players, localSide, localAtkDir, sim.ball.pos.x);
       this.offsidePos[0] = lineX;
       this.offsidePos[2] = -HALF_WIDTH;
       this.offsidePos[3] = lineX;

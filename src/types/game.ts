@@ -33,6 +33,18 @@ export type Difficulty = 'club' | 'pro' | 'world-class';
 
 export type SlowMoMode = 'smooth' | 'freeze' | 'fast';
 
+export type PvpTempo = 'tactical' | 'live';
+
+export type NetRole = 'offline' | 'host' | 'guest';
+
+export type NetConnStatus =
+  | 'idle'
+  | 'connecting'
+  | 'waiting'
+  | 'connected'
+  | 'disconnected'
+  | 'error';
+
 export type Mentality = 'high-press' | 'balanced' | 'low-block';
 
 export type CameraMode = 'broadcast' | 'score' | 'tactical';
@@ -285,6 +297,11 @@ export interface ShootoutState {
   keeperId: string;
   winner: TeamSide | null;
   lastResultText: string;
+  // Simultaneous lock-in state for online PvP shootouts
+  kickerLocked?: boolean;
+  keeperLocked?: boolean;
+  lockedShot?: { target: Vec3; curve: number } | null;
+  lockedDive?: { z: number; y: number } | null;
 }
 
 export interface MatchConfig {
@@ -295,6 +312,8 @@ export interface MatchConfig {
   difficulty: Difficulty;
   slowMoMode: SlowMoMode;
   offsideEnabled: boolean;
+  awayIsHuman?: boolean;
+  pvpTempo?: PvpTempo;
 }
 
 export interface GoalBannerInfo {
@@ -329,6 +348,26 @@ export interface HudSnapshot {
   shootout: ShootoutState | null;
   mentality: Mentality;
   homeFormation: FormationId;
+  localSide: TeamSide;
+  attackDirLocal: 1 | -1;
+  localFormation: FormationId;
+  awayIsHuman: boolean;
+  netRole: NetRole;
+  pingMs: number | null;
+}
+
+export interface LobbyState {
+  role: NetRole;
+  status: NetConnStatus;
+  roomCode: string;
+  statusText: string;
+  pingMs: number | null;
+  homeClubId: string;
+  awayClubId: string;
+  homeFormation: FormationId;
+  awayFormation: FormationId;
+  pvpTempo: PvpTempo;
+  offsideEnabled: boolean;
 }
 
 export interface MatchConfigPrefs {

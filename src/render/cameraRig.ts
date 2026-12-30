@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { HALF_LENGTH } from '../engine/constants';
 import { clamp } from '../engine/physics';
 import type { MatchSimulation } from '../engine/simulation';
-import type { CameraMode } from '../types/game';
+import type { CameraMode, TeamSide } from '../types/game';
 
 /**
  * Smooth 3-mode broadcast camera rig keeping elevation >= 28 deg for rock-solid
@@ -21,13 +21,14 @@ export class CameraRig {
     mode: CameraMode,
     realDt: number,
     elapsed: number,
+    localSide: TeamSide = 'home',
   ): void {
     const targetPos = this.targetPos;
     const targetLook = this.targetLook;
 
     const bx = sim.ball.pos.x;
     const bz = sim.ball.pos.z;
-    const atkDir = sim.attackDirHome;
+    const atkDir = sim.getAttackDir(localSide);
 
     if (sim.phase === 'PRE_MATCH') {
       // Majestic golden-hour stadium orbit behind the live pitch
@@ -35,7 +36,7 @@ export class CameraRig {
       targetPos.set(Math.sin(ang) * 46, 26 + Math.sin(ang * 2) * 3, 46 + Math.cos(ang) * 14);
       targetLook.set(0, 1.0, 0);
     } else if (sim.phase === 'SHOOTOUT' && sim.shootout) {
-      if (sim.shootout.turnSide === 'home') {
+      if (sim.shootout.turnSide === localSide) {
         // Dramatic behind-the-taker angled camera looking right into the +X goal
         targetPos.set(HALF_LENGTH - 24, 9.5, 4.5);
         targetLook.set(HALF_LENGTH, 1.4, 0);

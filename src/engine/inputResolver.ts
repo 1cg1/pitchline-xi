@@ -2,6 +2,7 @@ import type {
   DrawPreview,
   DrawToolMode,
   PlayerState,
+  TeamSide,
   Vec2,
   Vec3,
 } from '../types/game';
@@ -177,6 +178,7 @@ export function resolveDrawnStroke(
   rawPointsInput: Vec2[],
   toolMode: DrawToolMode,
   forceLoftKey: boolean,
+  localSide: TeamSide = 'home',
 ): DrawPreview | null {
   if (rawPointsInput.length === 0) return null;
   const rawPoints = simplifyStroke(rawPointsInput, 0.55);
@@ -184,31 +186,32 @@ export function resolveDrawnStroke(
   const lastPt = rawPoints[rawPoints.length - 1];
   const stroke = measureStrokeCurve(rawPoints);
 
-  const homePlayers = sim.homePlayers;
-  const awayPlayers = sim.awayPlayers;
-  const attackDir = sim.attackDirHome;
+  const ownPlayers = localSide === 'home' ? sim.homePlayers : sim.awayPlayers;
+  const oppPlayers = localSide === 'home' ? sim.awayPlayers : sim.homePlayers;
+  const attackDir = sim.getAttackDir(localSide);
   const oppGoalX = HALF_LENGTH * attackDir;
 
-  // --- Penalty Shootout Resolution ---
+  // --- Penalty Shootout Resolution (always staged at +HALF_LENGTH goal) ---
   if (sim.phase === 'SHOOTOUT' && sim.shootout && sim.shootout.phase === 'AIM') {
-    if (sim.shootout.turnSide === 'home') {
+    const soGoalX = HALF_LENGTH;
+    if (sim.shootout.turnSide === localSide) {
       if (stroke.length < 2.2) return null;
       const startPos = { x: sim.ball.pos.x, z: sim.ball.pos.z };
       const goalHit = intersectCurveWithGoalLine(
         startPos,
         lastPt,
         stroke.curveOffset,
-        oppGoalX,
-        attackDir,
+        soGoalX,
+        1,
       );
       const zTarget = clamp(goalHit.crosses ? goalHit.zAtGoal : (lastPt.z - startPos.z) * 0.85, -GOAL_HALF_WIDTH - 1.2, GOAL_HALF_WIDTH + 1.2);
-      const overshoot = Math.max(0, (lastPt.x - oppGoalX) * attackDir);
+      const overshoot = Math.max(0, lastPt.x - soGoalX);
       const targetY = clamp(0.32 + overshoot * 0.22 + Math.max(0, stroke.length - 13) * 0.08, 0.3, 3.05);
       const isOverBar = targetY > GOAL_HEIGHT + 0.05;
-      const goalTarget: Vec3 = { x: oppGoalX, y: targetY, z: zTarget };
+      const goalTarget: Vec3 = { x: soGoalX, y: targetY, z: zTarget };
       const solved = solveCurvedKick(
         { x: startPos.x, y: BALL_RADIUS, z: startPos.z },
-        { x: oppGoalX, z: zTarget },
+        { x: soGoalX, z: zTarget },
         stroke.curveOffset,
         'shot',
         targetY,
@@ -221,7 +224,7 @@ export function resolveDrawnStroke(
       return {
         type: 'SHOOTOUT_SHOT',
         start: startPos,
-        end: { x: oppGoalX, z: zTarget },
+        end: { x: soGoalX, z: zTarget },
         curveOffset: stroke.curveOffset,
         rawPath: rawPoints,
         sampledArc,
@@ -235,7 +238,7 @@ export function resolveDrawnStroke(
         targetY,
       };
     } else {
-      // Player is defending as GK in shootout: map swipe direction to dive point
+      // Defending as GK in shootout: map swipe direction to dive point
       const gk = sim.getPlayerById(sim.shootout.keeperId);
       if (!gk || stroke.length < 0.8) return null;
       const dz = clamp(lastPt.z - gk.pos.z, -GOAL_HALF_WIDTH, GOAL_HALF_WIDTH);
@@ -253,13 +256,13 @@ export function resolveDrawnStroke(
         ],
         flightTime: 0.38,
         actorId: gk.id,
-        label: Math.abs(dz) < 1.1 ? 'HOLD CENTER' : dz * attackDir > 0 ? 'DIVE LEFT' : 'DIVE RIGHT',
+        label: Math.abs(dz) < 1.1 ? 'HOLD CENTER' : dz > 0 ? 'DIVE LEFT' : 'DIVE RIGHT',
         targetY: dy,
       };
     }
   }
 
-  // Determine who controls or is receiving the ball for the home team
+  // Determine who controls or is receiving the ball for localSide
   const owner = sim.ball.ownerId ? sim.getPlayerById(sim.ball.ownerId) : null;
   const intended =
     sim.ball.ownerId === null &&
@@ -269,31 +272,31 @@ export function resolveDrawnStroke(
       : null;
 
   const isPlayerInControl =
-    (owner !== null && owner.side === 'home') ||
-    (sim.phase === 'SET_PIECE' && sim.setPiece?.side === 'home');
+    (owner !== null && owner.side === localSide) ||
+    (sim.phase === 'SET_PIECE' && sim.setPiece?.side === localSide);
 
   const isOneTouchWindow =
-    !isPlayerInControl && intended !== null && intended.side === 'home' && sim.ball.pos.y < 3.6;
+    !isPlayerInControl && intended !== null && intended.side === localSide && sim.ball.pos.y < 3.6;
 
-  const isFreeBallHomeClosest = (() => {
+  const isFreeBallOwnClosest = (() => {
     if (owner !== null || sim.phase === 'SET_PIECE') return false;
-    let bestH = Infinity;
-    let bestA = Infinity;
-    for (const p of homePlayers) bestH = Math.min(bestH, dist2(p.pos, sim.ball.pos));
-    for (const p of awayPlayers) bestA = Math.min(bestA, dist2(p.pos, sim.ball.pos));
-    return bestH < bestA - 0.5 && bestH < 9.0;
+    let bestOwn = Infinity;
+    let bestOpp = Infinity;
+    for (const p of ownPlayers) bestOwn = Math.min(bestOwn, dist2(p.pos, sim.ball.pos));
+    for (const p of oppPlayers) bestOpp = Math.min(bestOpp, dist2(p.pos, sim.ball.pos));
+    return bestOwn < bestOpp - 0.5 && bestOwn < 9.0;
   })();
 
   // --- Attacking / In-Possession (or One-Touch Queuing) ---
-  if (isPlayerInControl || isOneTouchWindow || isFreeBallHomeClosest) {
+  if (isPlayerInControl || isOneTouchWindow || isFreeBallOwnClosest) {
     const carrier =
-      owner && owner.side === 'home'
+      owner && owner.side === localSide
         ? owner
         : isOneTouchWindow && intended
           ? intended
           : sim.phase === 'SET_PIECE' && sim.setPiece?.takerId
             ? sim.getPlayerById(sim.setPiece.takerId)
-            : homePlayers.reduce((best, p) =>
+            : ownPlayers.reduce((best, p) =>
                 dist2(p.pos, sim.ball.pos) < dist2(best.pos, sim.ball.pos) ? p : best,
               );
 
@@ -312,7 +315,7 @@ export function resolveDrawnStroke(
     if (sim.phase === 'PLAYING' && distFromBall > 3.2 && distFromCarrier > 3.2) {
       let runMate: PlayerState | null = null;
       let bestMateD = 3.2;
-      for (const mate of homePlayers) {
+      for (const mate of ownPlayers) {
         if (mate.id === carrier.id || mate.role === 'GK') continue;
         const d = dist2(firstPt, mate.pos);
         if (d < bestMateD) {
@@ -431,7 +434,7 @@ export function resolveDrawnStroke(
 
     // 3. Check best teammate receiver
     const rec = findBestReceiver(
-      homePlayers,
+      ownPlayers,
       carrier.id,
       anchorPos,
       passEnd,
@@ -494,7 +497,7 @@ export function resolveDrawnStroke(
       28,
     );
 
-    const offsideLineX = getOffsideLineX(sim.players, 'home', attackDir, anchorPos.x);
+    const offsideLineX = getOffsideLineX(sim.players, localSide, attackDir, anchorPos.x);
     const isOffsideWarning =
       sim.config.offsideEnabled &&
       sim.phase === 'PLAYING' &&
@@ -548,14 +551,14 @@ export function resolveDrawnStroke(
   }
 
   // --- Defending (Opponent has possession or loose ball near opponent) ---
-  const carrier = owner ?? awayPlayers.reduce((best, p) =>
+  const carrier = owner ?? oppPlayers.reduce((best, p) =>
     dist2(p.pos, sim.ball.pos) < dist2(best.pos, sim.ball.pos) ? p : best,
   );
   const ballPos2: Vec2 = { x: sim.ball.pos.x, z: sim.ball.pos.z };
 
   // Quick tap near opponent ball carrier => nearest non-GK defender presses!
   if (stroke.length < 1.8 && dist2(firstPt, ballPos2) < 5.5) {
-    const defender = homePlayers
+    const defender = ownPlayers
       .filter((p) => p.role !== 'GK')
       .reduce((best, p) =>
         dist2(p.pos, ballPos2) < dist2(best.pos, ballPos2) ? p : best,
@@ -581,7 +584,7 @@ export function resolveDrawnStroke(
   // Drag starting near one of our defenders
   let defender: PlayerState | null = null;
   let bestDefD = 4.2;
-  for (const p of homePlayers) {
+  for (const p of ownPlayers) {
     if (p.role === 'GK') continue;
     const d = dist2(firstPt, p.pos);
     if (d < bestDefD) {
@@ -625,7 +628,7 @@ export function resolveDrawnStroke(
   // Otherwise: mark / cover passing lane
   let markTarget: PlayerState | null = null;
   let bestOppD = 4.0;
-  for (const opp of awayPlayers) {
+  for (const opp of oppPlayers) {
     const d = dist2(endClamped, opp.pos);
     if (d < bestOppD) {
       bestOppD = d;

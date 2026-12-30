@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { BALL_RADIUS } from '../engine/constants';
 import type { MatchSimulation } from '../engine/simulation';
-import type { CameraMode, DrawPreview, MatchEvent, Vec2, Vec3 } from '../types/game';
+import type { CameraMode, DrawPreview, MatchEvent, TeamSide, Vec2, Vec3 } from '../types/game';
 import { CameraRig } from './cameraRig';
 import { PitchScene } from './pitchScene';
 import { PlayerMesh } from './playerMesh';
@@ -284,6 +284,7 @@ export class GameRenderer {
     preview: DrawPreview | null,
     cameraMode: CameraMode,
     realDt: number,
+    localSide: TeamSide = 'home',
   ): void {
     this.elapsed += realDt;
     this.syncPlayers(sim);
@@ -314,18 +315,18 @@ export class GameRenderer {
       let ringOpacity = 0;
 
       if (ownerId === p.id) {
-        ringColor = p.side === 'home' ? '#fbbf24' : '#f43f5e';
+        ringColor = p.side === localSide ? '#fbbf24' : '#f43f5e';
         ringOpacity = 0.92;
       } else if (preview?.targetPlayerId === p.id) {
         ringColor = preview.isOffsideWarning ? '#ef4444' : '#4ade80';
         ringOpacity = 0.9;
-      } else if (preview?.actorId === p.id && p.side === 'home') {
+      } else if (preview?.actorId === p.id && p.side === localSide) {
         ringColor = '#38bdf8';
         ringOpacity = 0.85;
-      } else if (intendedId === p.id && p.side === 'home') {
+      } else if (intendedId === p.id && p.side === localSide) {
         ringColor = '#22d3ee';
         ringOpacity = 0.78;
-      } else if (p.manualOrder && sim.clock < p.manualOrder.expiresAt) {
+      } else if (p.side === localSide && p.manualOrder && sim.clock < p.manualOrder.expiresAt) {
         ringColor = p.manualOrder.type === 'press' ? '#f43f5e' : '#4ade80';
         ringOpacity = 0.55;
       }
@@ -431,8 +432,8 @@ export class GameRenderer {
       sim.ball.netImpactSide,
       sim.ball.netImpactTimer,
     );
-    this.trajectoryView.update(sim, preview, this.elapsed);
-    this.cameraRig.update(this.camera, sim, cameraMode, realDt, this.elapsed);
+    this.trajectoryView.update(sim, preview, this.elapsed, localSide);
+    this.cameraRig.update(this.camera, sim, cameraMode, realDt, this.elapsed, localSide);
 
     this.renderer.render(this.scene, this.camera);
   }

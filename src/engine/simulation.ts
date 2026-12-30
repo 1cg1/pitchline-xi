@@ -13,7 +13,9 @@ import type {
   MatchPhase,
   MatchStats,
   Mentality,
+  NetRole,
   PlayerState,
+  PvpTempo,
   QueuedAction,
   SetPieceState,
   SetPieceType,
@@ -166,6 +168,9 @@ export class MatchSimulation {
   homeStats: MatchStats = createEmptyStats();
   awayStats: MatchStats = createEmptyStats();
   mentality: Mentality = 'balanced';
+  awayMentality: Mentality = 'balanced';
+  awayIsHuman: boolean = false;
+  pvpTempo: PvpTempo = 'tactical';
 
   setPiece: SetPieceState | null = null;
   goalBanner: GoalBannerInfo | null = null;
@@ -174,13 +179,17 @@ export class MatchSimulation {
   kickoffSide: TeamSide = 'home';
 
   queuedAction: QueuedAction | null = null;
+  queuedActionAway: QueuedAction | null = null;
   shootout: ShootoutState | null = null;
 
   // Dynamic slow-motion state (updated in real time seconds)
   isDrawing: boolean = false;
+  isDrawingAway: boolean = false;
   manualPauseSlowMo: boolean = false;
   private possessionRealTimer: number = 0;
   private lastPlayerOwned: boolean = false;
+  private pvpSlowMoBudget: number = 1.35;
+  private lastPvpOwnerId: string | null = null;
   currentSlowMoFactor: number = 1.0;
 
   // AI cadence
@@ -212,6 +221,8 @@ export class MatchSimulation {
     this.homeClub = getClubById(this.config.homeClubId);
     this.awayClub = getClubById(this.config.awayClubId);
     this.awayActiveKit = getAwayKitColors(this.homeClub, this.awayClub);
+    this.awayIsHuman = Boolean(this.config.awayIsHuman);
+    this.pvpTempo = this.config.pvpTempo ?? 'tactical';
 
     this.half = 1;
     this.clock = 0;
@@ -220,13 +231,19 @@ export class MatchSimulation {
     this.awayScore = 0;
     this.homeStats = createEmptyStats();
     this.awayStats = createEmptyStats();
+    this.mentality = 'balanced';
+    this.awayMentality = 'balanced';
     this.goalBanner = null;
     this.goalCelebrationTimer = 0;
     this.scorerId = null;
     this.queuedAction = null;
+    this.queuedActionAway = null;
     this.shootout = null;
     this.possessionRealTimer = 0;
     this.lastPlayerOwned = false;
+    this.isDrawingAway = false;
+    this.pvpSlowMoBudget = 1.35;
+    this.lastPvpOwnerId = null;
     this.currentSlowMoFactor = 1.0;
     this.aiDecisionTimer = 0.25;
     this.aiTargetTimer = 0;
@@ -269,17 +286,32 @@ export class MatchSimulation {
     this.attackDirHome = -1;
     this.goalBanner = null;
     this.queuedAction = null;
+    this.queuedActionAway = null;
     this.setupSetPiece('KICKOFF', 'away', { x: 0, z: 0 }, true);
     this.phase = 'SET_PIECE';
     this.events.push({ type: 'WHISTLE', text: '2ND HALF' });
+  }
+
+  getAttackDir(side: TeamSide): 1 | -1 {
+    return side === 'home' ? this.attackDirHome : ((this.attackDirHome * -1) as 1 | -1);
   }
 
   setHomeFormation(formation: FormationId): void {
     this.config.homeFormation = formation;
   }
 
+  setFormationForSide(side: TeamSide, formation: FormationId): void {
+    if (side === 'home') this.config.homeFormation = formation;
+    else this.config.awayFormation = formation;
+  }
+
   setMentality(mentality: Mentality): void {
     this.mentality = mentality;
+  }
+
+  setMentalityForSide(side: TeamSide, mentality: Mentality): void {
+    if (side === 'home') this.mentality = mentality;
+    else this.awayMentality = mentality;
   }
 
   startShootout(): void {
@@ -288,6 +320,7 @@ export class MatchSimulation {
     this.goalBanner = null;
     this.setPiece = null;
     this.queuedAction = null;
+    this.queuedActionAway = null;
     this.shootout = {
       active: true,
       turnSide: 'home',
@@ -302,6 +335,10 @@ export class MatchSimulation {
       keeperId: 'away-0',
       winner: null,
       lastResultText: '',
+      kickerLocked: false,
+      keeperLocked: false,
+      lockedShot: null,
+      lockedDive: null,
     };
     this.positionForShootoutTurn();
     this.events.push({ type: 'WHISTLE', text: 'PENALTIES' });
@@ -347,6 +384,10 @@ export class MatchSimulation {
     this.shootout.phase = 'AIM';
     this.shootout.playerDiveChosen = null;
     this.shootout.aiShotPlanned = null;
+    this.shootout.kickerLocked = false;
+    this.shootout.keeperLocked = false;
+    this.shootout.lockedShot = null;
+    this.shootout.lockedDive = null;
   }
 
   drainEvents(): MatchEvent[] {
@@ -369,6 +410,29 @@ export class MatchSimulation {
     }
 
     const owner = this.ball.ownerId ? this.getPlayerById(this.ball.ownerId) : null;
+
+    // Symmetric PvP tempo (live real-time OR short capped tactical slow-mo while ball-owner draws)
+    if (this.awayIsHuman) {
+      if (this.pvpTempo === 'live' || this.phase !== 'PLAYING') {
+        this.currentSlowMoFactor += (1.0 - this.currentSlowMoFactor) * Math.min(1, realDt * 10);
+        return this.phase === 'SET_PIECE' ? 1.0 : this.currentSlowMoFactor;
+      }
+      if (this.ball.ownerId !== this.lastPvpOwnerId) {
+        this.lastPvpOwnerId = this.ball.ownerId;
+        this.pvpSlowMoBudget = 1.35;
+      }
+      const ownerDrawing = owner
+        ? (owner.side === 'home' ? this.isDrawing : this.isDrawingAway)
+        : false;
+      if (ownerDrawing && this.pvpSlowMoBudget > 0 && owner?.manualOrder?.type !== 'dribble') {
+        this.pvpSlowMoBudget = Math.max(0, this.pvpSlowMoBudget - realDt);
+        this.currentSlowMoFactor = 0.28;
+        return 0.28;
+      }
+      this.currentSlowMoFactor += (1.0 - this.currentSlowMoFactor) * Math.min(1, realDt * 10);
+      return this.currentSlowMoFactor;
+    }
+
     const isPlayerOwned = owner?.side === 'home' && owner.manualOrder?.type !== 'dribble';
     const isPlayerSetPiece = this.phase === 'SET_PIECE' && this.setPiece?.side === 'home' && this.setPiece.ready;
 
@@ -436,11 +500,51 @@ export class MatchSimulation {
   /**
    * Apply a player-drawn tactical action immediately (or queue it for one-touch volley!).
    */
-  applyDrawAction(preview: DrawPreview): void {
+  applyDrawAction(preview: DrawPreview, side: TeamSide = 'home'): void {
     // Handle shootout actions
     if (this.phase === 'SHOOTOUT' && this.shootout && this.shootout.phase === 'AIM') {
+      const so = this.shootout;
+      if (this.awayIsHuman) {
+        // PvP simultaneous lock-in: wait for both kicker and keeper before launching!
+        if (preview.type === 'SHOOTOUT_SHOT' && side === so.turnSide && preview.goalTarget) {
+          so.lockedShot = { target: { ...preview.goalTarget }, curve: preview.curveOffset };
+          so.kickerLocked = true;
+        } else if (preview.type === 'SHOOTOUT_DIVE' && side !== so.turnSide) {
+          so.lockedDive = { z: preview.end.z, y: preview.targetY ?? 1.2 };
+          so.keeperLocked = true;
+        }
+        if (so.kickerLocked && so.keeperLocked && so.lockedShot && so.lockedDive) {
+          const taker = this.getPlayerById(so.takerId);
+          const keeper = this.getPlayerById(so.keeperId);
+          if (taker && keeper) {
+            this.executeKick(
+              taker,
+              { x: so.lockedShot.target.x, z: so.lockedShot.target.z },
+              so.lockedShot.curve,
+              'shot',
+              so.lockedShot.target.y,
+              undefined,
+              true,
+            );
+            const dz = so.lockedDive.z - keeper.pos.z;
+            keeper.diveTimer = 0.48;
+            keeper.diveDir = {
+              x: 0,
+              y: clamp(so.lockedDive.y, 0.4, 2.2),
+              z: clamp(dz, -3.1, 3.1),
+            };
+            keeper.animState = 'dive';
+            keeper.animTime = 0;
+            keeper.vel.z = keeper.diveDir.z / 0.34;
+          }
+          so.phase = 'BALL_IN_FLIGHT';
+          so.phaseTimer = 0;
+        }
+        return;
+      }
+
       if (preview.type === 'SHOOTOUT_SHOT' && preview.goalTarget) {
-        const taker = this.getPlayerById(this.shootout.takerId);
+        const taker = this.getPlayerById(so.takerId);
         if (!taker) return;
         this.executeKick(
           taker,
@@ -452,7 +556,7 @@ export class MatchSimulation {
           true,
         );
         // Away GK dives toward a reaction guess
-        const awayGk = this.getPlayerById(this.shootout.keeperId);
+        const awayGk = this.getPlayerById(so.keeperId);
         if (awayGk) {
           const diff = DIFFICULTY_PARAMS[this.config.difficulty];
           const readChance = this.config.difficulty === 'world-class' ? 0.56 : this.config.difficulty === 'pro' ? 0.42 : 0.28;
@@ -470,15 +574,15 @@ export class MatchSimulation {
           awayGk.animTime = 0;
           awayGk.vel.z = awayGk.diveDir.z / 0.36;
         }
-        this.shootout.phase = 'BALL_IN_FLIGHT';
-        this.shootout.phaseTimer = 0;
+        so.phase = 'BALL_IN_FLIGHT';
+        so.phaseTimer = 0;
         return;
       }
       if (preview.type === 'SHOOTOUT_DIVE') {
-        this.shootout.playerDiveChosen = { ...preview.end };
+        so.playerDiveChosen = { ...preview.end };
         // Trigger AI penalty shot!
-        const taker = this.getPlayerById(this.shootout.takerId);
-        const homeGk = this.getPlayerById(this.shootout.keeperId);
+        const taker = this.getPlayerById(so.takerId);
+        const homeGk = this.getPlayerById(so.keeperId);
         if (taker && homeGk) {
           const corners = [-3.15, -2.2, 0.0, 2.2, 3.15];
           const targetZ = corners[Math.floor(Math.random() * corners.length)] + (Math.random() - 0.5) * 0.5;
@@ -504,14 +608,14 @@ export class MatchSimulation {
           homeGk.animTime = 0;
           homeGk.vel.z = homeGk.diveDir.z / 0.34;
         }
-        this.shootout.phase = 'BALL_IN_FLIGHT';
-        this.shootout.phaseTimer = 0;
+        so.phase = 'BALL_IN_FLIGHT';
+        so.phaseTimer = 0;
         return;
       }
     }
 
     const actor = this.getPlayerById(preview.actorId);
-    if (!actor) return;
+    if (!actor || actor.side !== side) return;
 
     // One-touch queued kick while ball is still arriving!
     if (
@@ -522,11 +626,13 @@ export class MatchSimulation {
         preview.type === 'LOFT' ||
         preview.type === 'SHOT')
     ) {
-      this.queuedAction = {
+      const qa: QueuedAction = {
         preview,
         receiverId: actor.id,
         expiresAt: this.clock + 2.2,
       };
+      if (side === 'home') this.queuedAction = qa;
+      else this.queuedActionAway = qa;
       return;
     }
 
@@ -614,8 +720,11 @@ export class MatchSimulation {
         preview.targetPlayerId,
         false,
       );
-      this.manualPauseSlowMo = false;
-      this.possessionRealTimer = 0;
+      if (side === 'home') {
+        this.manualPauseSlowMo = false;
+        this.possessionRealTimer = 0;
+      }
+      this.pvpSlowMoBudget = 1.35;
     }
   }
 
@@ -824,11 +933,11 @@ export class MatchSimulation {
     if (this.aiTargetTimer <= 0) {
       this.aiTargetTimer = 0.09;
       computeTeamTargets(this, 'home', this.config.homeFormation, this.mentality);
-      computeTeamTargets(this, 'away', this.config.awayFormation, 'balanced');
+      computeTeamTargets(this, 'away', this.config.awayFormation, this.awayMentality);
     }
 
-    // AI ball carrier decisions for away team
-    if (owner && owner.side === 'away' && owner.kickCooldown <= 0 && owner.stunTimer <= 0) {
+    // AI ball carrier decisions for computer opponent (disabled in PvP)
+    if (!this.awayIsHuman && owner && owner.side === 'away' && owner.kickCooldown <= 0 && owner.stunTimer <= 0) {
       this.aiDecisionTimer -= dt;
       if (this.aiDecisionTimer <= 0) {
         const diff = DIFFICULTY_PARAMS[this.config.difficulty];
@@ -933,7 +1042,7 @@ export class MatchSimulation {
     if (sp.setupTimer <= 0) {
       sp.ready = true;
       // AI executes its set piece automatically after brief natural pause (watchdog!)
-      if (sp.side === 'away') {
+      if (!this.awayIsHuman && sp.side === 'away') {
         sp.aiWaitTimer -= dt;
         if (sp.aiWaitTimer <= 0 && taker) {
           const decision = decideAiBallAction(this, taker, this.config.difficulty);
@@ -948,6 +1057,23 @@ export class MatchSimulation {
             const kKind = sp.type === 'CORNER' || sp.type === 'GOAL_KICK' ? 'loft' : decision.kind === 'shot' ? 'shot' : decision.kind === 'loft' ? 'loft' : 'ground';
             this.executeKick(taker, decision.target, decision.curveOffset, kKind, kKind === 'loft' ? 0.55 : decision.targetY, decision.targetPlayerId);
           }
+        }
+      } else if (this.awayIsHuman) {
+        // 14s AFK safety watchdog so an idle friend can't freeze a PvP set piece forever
+        sp.aiWaitTimer -= dt;
+        if (sp.aiWaitTimer <= 0 && taker) {
+          const atkDir = this.getAttackDir(sp.side);
+          const fallbackTarget = {
+            x: clamp(sp.spot.x + 12 * atkDir, -HALF_LENGTH + 4, HALF_LENGTH - 4),
+            z: clamp(sp.spot.z * 0.5, -HALF_WIDTH + 4, HALF_WIDTH - 4),
+          };
+          this.executeKick(
+            taker,
+            fallbackTarget,
+            0,
+            sp.type === 'CORNER' || sp.type === 'GOAL_KICK' ? 'loft' : 'ground',
+            sp.type === 'CORNER' || sp.type === 'GOAL_KICK' ? 0.55 : BALL_RADIUS,
+          );
         }
       }
     }
@@ -1081,8 +1207,9 @@ export class MatchSimulation {
         continue;
       }
 
-      // Compute desired velocity toward targetPos
-      const paceScale = (0.76 + (p.stats.pace / 100) * 0.34) * (p.side === 'away' ? diff.sprintScale : 1.0);
+      // Compute desired velocity toward targetPos (no AI sprint handicap in PvP)
+      const diffScale = !this.awayIsHuman && p.side === 'away' ? diff.sprintScale : 1.0;
+      const paceScale = (0.76 + (p.stats.pace / 100) * 0.34) * diffScale;
       const hasBall = ownerId === p.id;
       const carryScale = hasBall ? 0.84 + (p.stats.dribbling / 100) * 0.1 : 1.0;
       const staminaScale = 0.86 + p.stamina * 0.14;
@@ -1251,13 +1378,15 @@ export class MatchSimulation {
         bestCapturer.manualOrder = null;
 
         // If player queued a one-touch volley / pass for this receiver, fire it immediately!
+        const activeQueue = bestCapturer.side === 'home' ? this.queuedAction : this.queuedActionAway;
         if (
-          this.queuedAction &&
-          this.queuedAction.receiverId === bestCapturer.id &&
-          this.clock <= this.queuedAction.expiresAt
+          activeQueue &&
+          activeQueue.receiverId === bestCapturer.id &&
+          this.clock <= activeQueue.expiresAt
         ) {
-          const q = this.queuedAction.preview;
-          this.queuedAction = null;
+          const q = activeQueue.preview;
+          if (bestCapturer.side === 'home') this.queuedAction = null;
+          else this.queuedActionAway = null;
           const kind = q.kickKind ?? (q.type === 'SHOT' ? 'shot' : q.type === 'LOFT' ? 'loft' : 'ground');
           this.executeKick(
             bestCapturer,
@@ -1272,7 +1401,7 @@ export class MatchSimulation {
         }
 
         // Fresh AI possession schedules brisk decision
-        if (bestCapturer.side === 'away') {
+        if (!this.awayIsHuman && bestCapturer.side === 'away') {
           this.aiDecisionTimer = 0.22 + Math.random() * 0.25;
         }
       }
@@ -1421,6 +1550,7 @@ export class MatchSimulation {
     this.ball.lastTouchSide = side;
     this.ball.setPieceGraceTimer = 0.4;
     this.queuedAction = null;
+    this.queuedActionAway = null;
 
     // Select appropriate taker
     const own = side === 'home' ? this.homePlayers : this.awayPlayers;
@@ -1539,20 +1669,24 @@ export class MatchSimulation {
       spot: { ...spot },
       takerId: taker.id,
       setupTimer: snapImmediately ? 0.35 : 0.65,
-      aiWaitTimer: 1.05,
+      aiWaitTimer: this.awayIsHuman ? 14.0 : 1.05,
       ready: false,
     };
   }
 
-  getHudSnapshot(): HudSnapshot {
+  getHudSnapshot(
+    localSide: TeamSide = 'home',
+    netRole: NetRole = 'offline',
+    pingMs: number | null = null,
+  ): HudSnapshot {
     const owner = this.ball.ownerId ? this.getPlayerById(this.ball.ownerId) : null;
     const intended =
       owner === null && this.ball.passInProgress
         ? this.getPlayerById(this.ball.intendedReceiverId)
         : null;
     const playerHasBall =
-      owner?.side === 'home' || (this.phase === 'SET_PIECE' && this.setPiece?.side === 'home');
-    const playerReceiving = intended?.side === 'home';
+      owner?.side === localSide || (this.phase === 'SET_PIECE' && this.setPiece?.side === localSide);
+    const playerReceiving = intended?.side === localSide;
 
     let setPiecePill: string | null = null;
     if (this.phase === 'SET_PIECE' && this.setPiece) {
@@ -1587,8 +1721,14 @@ export class MatchSimulation {
       homeStats: { ...this.homeStats },
       awayStats: { ...this.awayStats },
       shootout: this.shootout ? { ...this.shootout } : null,
-      mentality: this.mentality,
+      mentality: localSide === 'home' ? this.mentality : this.awayMentality,
       homeFormation: this.config.homeFormation,
+      localSide,
+      attackDirLocal: this.getAttackDir(localSide),
+      localFormation: localSide === 'home' ? this.config.homeFormation : this.config.awayFormation,
+      awayIsHuman: this.awayIsHuman,
+      netRole,
+      pingMs,
     };
   }
 }
