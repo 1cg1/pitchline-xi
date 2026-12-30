@@ -93,6 +93,29 @@ export class GameHud {
   private ftStatsBox!: HTMLElement;
   private ftShootoutBtn!: HTMLButtonElement;
 
+  // Dirty-check caches to avoid redundant DOM writes & innerHTML rebuilds at 60Hz
+  private lastIntentKey = '';
+  private lastIntentX = -9999;
+  private lastIntentY = -9999;
+  private lastIntentVisible = false;
+  private lastPhase = '';
+  private lastHalf = 0;
+  private lastClockSec = -1;
+  private lastHomeScore = -1;
+  private lastAwayScore = -1;
+  private lastHomeCode = '';
+  private lastAwayCode = '';
+  private lastHomeColor = '';
+  private lastAwayColor = '';
+  private lastAttackDir = 0;
+  private lastSlowMoActive = false;
+  private lastSetPiecePill: string | null = null;
+  private lastAttackingContext: boolean | null = null;
+  private lastTipKey = '';
+  private lastGoalBannerKey = '';
+  private lastShootoutKey = '';
+  private renderedModalKey = '';
+
   constructor(root: HTMLElement, prefs: MatchConfigPrefs, cb: HudCallbacks) {
     this.root = root;
     this.prefs = prefs;
@@ -489,17 +512,35 @@ export class GameHud {
 
   updateIntentPill(preview: DrawPreview | null, screenX: number, screenY: number): void {
     if (!preview) {
-      this.intentPill.classList.remove('visible');
+      if (this.lastIntentVisible) {
+        this.intentPill.classList.remove('visible');
+        this.lastIntentVisible = false;
+      }
       return;
     }
-    this.intentPill.style.left = `${screenX}px`;
-    this.intentPill.style.top = `${screenY}px`;
-    this.intentMain.textContent = preview.label;
-    this.intentSub.textContent = preview.subLabel ?? '';
-    this.intentSub.style.display = preview.subLabel ? 'block' : 'none';
-    this.intentPill.classList.toggle('warn', !!(preview.isOffsideWarning || preview.isOverBar));
-    this.intentPill.classList.toggle('shot', preview.type === 'SHOT' || preview.type === 'SHOOTOUT_SHOT');
-    this.intentPill.classList.add('visible');
+    const rx = Math.round(screenX);
+    const ry = Math.round(screenY);
+    if (rx !== this.lastIntentX || ry !== this.lastIntentY) {
+      this.intentPill.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -145%)`;
+      this.lastIntentX = rx;
+      this.lastIntentY = ry;
+    }
+    const warn = !!(preview.isOffsideWarning || preview.isOverBar);
+    const shot = preview.type === 'SHOT' || preview.type === 'SHOOTOUT_SHOT';
+    const sub = preview.subLabel ?? '';
+    const key = `${preview.label}|${sub}|${warn}|${shot}`;
+    if (key !== this.lastIntentKey) {
+      this.intentMain.textContent = preview.label;
+      this.intentSub.textContent = sub;
+      this.intentSub.style.display = sub ? 'block' : 'none';
+      this.intentPill.classList.toggle('warn', warn);
+      this.intentPill.classList.toggle('shot', shot);
+      this.lastIntentKey = key;
+    }
+    if (!this.lastIntentVisible) {
+      this.intentPill.classList.add('visible');
+      this.lastIntentVisible = true;
+    }
   }
 
   private renderStatsHtml(
@@ -551,124 +592,197 @@ export class GameHud {
       snap.phase === 'GOAL_CELEBRATION' ||
       snap.phase === 'SHOOTOUT';
 
-    this.preMatchOverlay.classList.toggle('visible', snap.phase === 'PRE_MATCH');
-    this.halfTimeOverlay.classList.toggle('visible', snap.phase === 'HALFTIME');
-    this.fullTimeOverlay.classList.toggle('visible', snap.phase === 'FULLTIME');
-    this.hudTop.classList.toggle('hidden', !inLiveMatch);
-    this.hudBottom.classList.toggle('hidden', !inLiveMatch || snap.phase === 'SHOOTOUT' || snap.phase === 'GOAL_CELEBRATION');
-    this.radarWrap.classList.toggle('hidden', !inLiveMatch || snap.phase === 'SHOOTOUT');
+    if (snap.phase !== this.lastPhase) {
+      this.preMatchOverlay.classList.toggle('visible', snap.phase === 'PRE_MATCH');
+      this.halfTimeOverlay.classList.toggle('visible', snap.phase === 'HALFTIME');
+      this.fullTimeOverlay.classList.toggle('visible', snap.phase === 'FULLTIME');
+      this.hudTop.classList.toggle('hidden', !inLiveMatch);
+      this.hudBottom.classList.toggle('hidden', !inLiveMatch || snap.phase === 'SHOOTOUT' || snap.phase === 'GOAL_CELEBRATION');
+      this.radarWrap.classList.toggle('hidden', !inLiveMatch || snap.phase === 'SHOOTOUT');
+      this.lastPhase = snap.phase;
+    }
 
-    // Scorebug
-    this.sbHomeSwatch.style.background = snap.homeClub.kits.primary;
-    this.sbAwaySwatch.style.background = snap.awayActiveKit.primary;
-    this.sbHomeCode.textContent = snap.homeClub.shortCode;
-    this.sbAwayCode.textContent = snap.awayClub.shortCode;
-    this.sbHomeScore.textContent = String(snap.homeScore);
-    this.sbAwayScore.textContent = String(snap.awayScore);
-    this.sbHalf.textContent = snap.phase === 'SHOOTOUT' ? 'PENS' : snap.half === 1 ? '1ST' : '2ND';
-    this.sbTime.textContent = formatClock(snap.matchClock);
-    this.sbDir.textContent = snap.attackDirHome > 0 ? 'ATK →' : '← ATK';
+    // Scorebug (only mutate changed fields)
+    const homeColor = snap.homeClub.kits.primary;
+    const awayColor = snap.awayActiveKit.primary;
+    if (homeColor !== this.lastHomeColor) {
+      this.sbHomeSwatch.style.background = homeColor;
+      this.lastHomeColor = homeColor;
+    }
+    if (awayColor !== this.lastAwayColor) {
+      this.sbAwaySwatch.style.background = awayColor;
+      this.lastAwayColor = awayColor;
+    }
+    if (snap.homeClub.shortCode !== this.lastHomeCode) {
+      this.sbHomeCode.textContent = snap.homeClub.shortCode;
+      this.lastHomeCode = snap.homeClub.shortCode;
+    }
+    if (snap.awayClub.shortCode !== this.lastAwayCode) {
+      this.sbAwayCode.textContent = snap.awayClub.shortCode;
+      this.lastAwayCode = snap.awayClub.shortCode;
+    }
+    if (snap.homeScore !== this.lastHomeScore) {
+      this.sbHomeScore.textContent = String(snap.homeScore);
+      this.lastHomeScore = snap.homeScore;
+    }
+    if (snap.awayScore !== this.lastAwayScore) {
+      this.sbAwayScore.textContent = String(snap.awayScore);
+      this.lastAwayScore = snap.awayScore;
+    }
+    const halfKey = snap.phase === 'SHOOTOUT' ? 3 : snap.half;
+    if (halfKey !== this.lastHalf) {
+      this.sbHalf.textContent = snap.phase === 'SHOOTOUT' ? 'PENS' : snap.half === 1 ? '1ST' : '2ND';
+      this.lastHalf = halfKey;
+    }
+    const clockSec = Math.max(0, Math.floor(snap.matchClock));
+    if (clockSec !== this.lastClockSec) {
+      this.sbTime.textContent = formatClock(clockSec);
+      this.lastClockSec = clockSec;
+    }
+    if (snap.attackDirHome !== this.lastAttackDir) {
+      this.sbDir.textContent = snap.attackDirHome > 0 ? 'ATK →' : '← ATK';
+      this.lastAttackDir = snap.attackDirHome;
+    }
 
     // Slow-Mo vignette feedback
-    this.slomoVignette.classList.toggle('active', inLiveMatch && snap.slowMoFactor < 0.35);
+    const slowMoActive = inLiveMatch && snap.slowMoFactor < 0.35;
+    if (slowMoActive !== this.lastSlowMoActive) {
+      this.slomoVignette.classList.toggle('active', slowMoActive);
+      this.lastSlowMoActive = slowMoActive;
+    }
 
     // Set-piece pill
-    if (snap.setPiecePill) {
-      this.setPiecePill.textContent = snap.setPiecePill;
-      this.setPiecePill.classList.add('visible');
-    } else {
-      this.setPiecePill.classList.remove('visible');
+    if (snap.setPiecePill !== this.lastSetPiecePill) {
+      if (snap.setPiecePill) {
+        this.setPiecePill.textContent = snap.setPiecePill;
+        this.setPiecePill.classList.add('visible');
+      } else {
+        this.setPiecePill.classList.remove('visible');
+      }
+      this.lastSetPiecePill = snap.setPiecePill;
     }
 
     // Contextual attack / defense bar
     const attackingContext = snap.playerHasBall || snap.playerReceiving;
-    this.drawPills.classList.toggle('hidden', !attackingContext);
-    this.defPills.classList.toggle('hidden', attackingContext);
-    this.bottomTip.textContent = attackingContext
+    if (attackingContext !== this.lastAttackingContext) {
+      this.drawPills.classList.toggle('hidden', !attackingContext);
+      this.defPills.classList.toggle('hidden', attackingContext);
+      this.lastAttackingContext = attackingContext;
+    }
+    const tipKey = attackingContext
       ? snap.playerReceiving && !snap.playerHasBall
-        ? '1-Touch Window: draw now to queue pass or volley!'
-        : 'Drag from ball to pass/curve/shoot · Drag teammate to make a run'
-      : 'Tap ball carrier to press · Drag defenders to mark or slide tackle';
+        ? '1t'
+        : 'atk'
+      : 'def';
+    if (tipKey !== this.lastTipKey) {
+      this.bottomTip.textContent =
+        tipKey === '1t'
+          ? '1-Touch Window: draw now to queue pass or volley!'
+          : tipKey === 'atk'
+            ? 'Drag from ball to pass/curve/shoot · Drag teammate to make a run'
+            : 'Tap ball carrier to press · Drag defenders to mark or slide tackle';
+      this.lastTipKey = tipKey;
+    }
 
     // Goal banner
-    if (snap.goalBanner) {
-      this.goalBannerBar.style.background = snap.goalBanner.clubColor;
-      this.goalBannerKicker.textContent = snap.goalBanner.flairTag;
-      this.goalBannerTitle.textContent = snap.goalBanner.scorerName.toUpperCase();
-      this.goalBannerMeta.textContent = `${snap.goalBanner.clubCode} · #${snap.goalBanner.scorerNumber} · ${snap.goalBanner.minuteText}`;
-      this.goalBanner.classList.add('visible');
-    } else {
-      this.goalBanner.classList.remove('visible');
-    }
-
-    // Shootout bar
-    if (snap.phase === 'SHOOTOUT' && snap.shootout) {
-      this.shootoutBar.classList.add('visible');
-      this.soHomeCode.textContent = snap.homeClub.shortCode;
-      this.soAwayCode.textContent = snap.awayClub.shortCode;
-      const dotsHtml = (arr: boolean[]) =>
-        [0, 1, 2, 3, 4]
-          .map((i) => {
-            const cls = i >= arr.length ? '' : arr[i] ? 'goal' : 'miss';
-            return `<span class="so-dot ${cls}"></span>`;
-          })
-          .join('');
-      this.soHomeDots.innerHTML = dotsHtml(snap.shootout.kicksHome);
-      this.soAwayDots.innerHTML = dotsHtml(snap.shootout.kicksAway);
-      this.soPrompt.textContent =
-        snap.shootout.phase === 'RESULT'
-          ? snap.shootout.lastResultText
-          : snap.shootout.turnSide === 'home'
-            ? 'YOUR PENALTY · Draw a curved shot into the goal!'
-            : 'SAVE IT · Swipe left, center, or right to dive!';
-    } else {
-      this.shootoutBar.classList.remove('visible');
-    }
-
-    // Halftime modal content
-    if (snap.phase === 'HALFTIME') {
-      const scoreHtml = `
-        <div class="modal-club"><span class="sb-swatch" style="background:${snap.homeClub.kits.primary}"></span>${snap.homeClub.shortCode}</div>
-        <span>${snap.homeScore} - ${snap.awayScore}</span>
-        <div class="modal-club">${snap.awayClub.shortCode}<span class="sb-swatch" style="background:${snap.awayActiveKit.primary}"></span></div>
-      `;
-      this.htScoreBox.innerHTML = scoreHtml;
-      this.htStatsBox.innerHTML = this.renderStatsHtml(
-        snap.homeStats,
-        snap.awayStats,
-        snap.homeClub.kits.primary,
-        snap.awayActiveKit.primary,
-      );
-    }
-
-    // Fulltime modal content
-    if (snap.phase === 'FULLTIME') {
-      let titleText = 'Full Time';
-      if (snap.shootout?.winner) {
-        titleText = snap.shootout.winner === 'home'
-          ? `${snap.homeClub.name} Win on Penalties!`
-          : `${snap.awayClub.name} Win on Penalties`;
-      } else if (snap.homeScore > snap.awayScore) {
-        titleText = `Victory · ${snap.homeClub.name}!`;
-      } else if (snap.awayScore > snap.homeScore) {
-        titleText = `${snap.awayClub.name} Win`;
+    const gb = snap.goalBanner;
+    const goalKey = gb
+      ? `${gb.clubColor}|${gb.flairTag}|${gb.scorerName}|${gb.clubCode}|${gb.scorerNumber}|${gb.minuteText}`
+      : '';
+    if (goalKey !== this.lastGoalBannerKey) {
+      if (gb) {
+        this.goalBannerBar.style.background = gb.clubColor;
+        this.goalBannerKicker.textContent = gb.flairTag;
+        this.goalBannerTitle.textContent = gb.scorerName.toUpperCase();
+        this.goalBannerMeta.textContent = `${gb.clubCode} · #${gb.scorerNumber} · ${gb.minuteText}`;
+        this.goalBanner.classList.add('visible');
       } else {
-        titleText = 'Draw · Full Time';
+        this.goalBanner.classList.remove('visible');
       }
-      this.ftTitle.textContent = titleText;
-      this.ftScoreBox.innerHTML = `
-        <div class="modal-club"><span class="sb-swatch" style="background:${snap.homeClub.kits.primary}"></span>${snap.homeClub.shortCode}</div>
-        <span>${snap.homeScore} - ${snap.awayScore}</span>
-        <div class="modal-club">${snap.awayClub.shortCode}<span class="sb-swatch" style="background:${snap.awayActiveKit.primary}"></span></div>
-      `;
-      this.ftStatsBox.innerHTML = this.renderStatsHtml(
-        snap.homeStats,
-        snap.awayStats,
-        snap.homeClub.kits.primary,
-        snap.awayActiveKit.primary,
-      );
-      const isTie = snap.homeScore === snap.awayScore && !snap.shootout?.winner;
-      this.ftShootoutBtn.classList.toggle('hidden', !isTie);
+      this.lastGoalBannerKey = goalKey;
+    }
+
+    // Shootout bar (only rebuild dots when shootout state changes)
+    if (snap.phase === 'SHOOTOUT' && snap.shootout) {
+      const so = snap.shootout;
+      const soKey = `${snap.homeClub.shortCode}|${snap.awayClub.shortCode}|${so.kicksHome.join(',')}|${so.kicksAway.join(',')}|${so.phase}|${so.turnSide}|${so.lastResultText}`;
+      if (soKey !== this.lastShootoutKey) {
+        this.shootoutBar.classList.add('visible');
+        this.soHomeCode.textContent = snap.homeClub.shortCode;
+        this.soAwayCode.textContent = snap.awayClub.shortCode;
+        const dotsHtml = (arr: boolean[]) =>
+          [0, 1, 2, 3, 4]
+            .map((i) => {
+              const cls = i >= arr.length ? '' : arr[i] ? 'goal' : 'miss';
+              return `<span class="so-dot ${cls}"></span>`;
+            })
+            .join('');
+        this.soHomeDots.innerHTML = dotsHtml(so.kicksHome);
+        this.soAwayDots.innerHTML = dotsHtml(so.kicksAway);
+        this.soPrompt.textContent =
+          so.phase === 'RESULT'
+            ? so.lastResultText
+            : so.turnSide === 'home'
+              ? 'YOUR PENALTY · Draw a curved shot into the goal!'
+              : 'SAVE IT · Swipe left, center, or right to dive!';
+        this.lastShootoutKey = soKey;
+      }
+    } else if (this.lastShootoutKey !== '') {
+      this.shootoutBar.classList.remove('visible');
+      this.lastShootoutKey = '';
+    }
+
+    // Halftime modal content (render once on entry!)
+    if (snap.phase === 'HALFTIME') {
+      const key = `HT|${snap.homeScore}|${snap.awayScore}|${snap.homeClub.shortCode}|${snap.awayClub.shortCode}`;
+      if (key !== this.renderedModalKey) {
+        this.htScoreBox.innerHTML = `
+          <div class="modal-club"><span class="sb-swatch" style="background:${homeColor}"></span>${snap.homeClub.shortCode}</div>
+          <span>${snap.homeScore} - ${snap.awayScore}</span>
+          <div class="modal-club">${snap.awayClub.shortCode}<span class="sb-swatch" style="background:${awayColor}"></span></div>
+        `;
+        this.htStatsBox.innerHTML = this.renderStatsHtml(
+          snap.homeStats,
+          snap.awayStats,
+          homeColor,
+          awayColor,
+        );
+        this.renderedModalKey = key;
+      }
+    } else if (snap.phase === 'FULLTIME') {
+      // Fulltime modal content (render once on entry!)
+      const key = `FT|${snap.homeScore}|${snap.awayScore}|${snap.shootout?.winner ?? ''}|${snap.homeClub.shortCode}|${snap.awayClub.shortCode}`;
+      if (key !== this.renderedModalKey) {
+        let titleText = 'Full Time';
+        if (snap.shootout?.winner) {
+          titleText = snap.shootout.winner === 'home'
+            ? `${snap.homeClub.name} Win on Penalties!`
+            : `${snap.awayClub.name} Win on Penalties`;
+        } else if (snap.homeScore > snap.awayScore) {
+          titleText = `Victory · ${snap.homeClub.name}!`;
+        } else if (snap.awayScore > snap.homeScore) {
+          titleText = `${snap.awayClub.name} Win`;
+        } else {
+          titleText = 'Draw · Full Time';
+        }
+        this.ftTitle.textContent = titleText;
+        this.ftScoreBox.innerHTML = `
+          <div class="modal-club"><span class="sb-swatch" style="background:${homeColor}"></span>${snap.homeClub.shortCode}</div>
+          <span>${snap.homeScore} - ${snap.awayScore}</span>
+          <div class="modal-club">${snap.awayClub.shortCode}<span class="sb-swatch" style="background:${awayColor}"></span></div>
+        `;
+        this.ftStatsBox.innerHTML = this.renderStatsHtml(
+          snap.homeStats,
+          snap.awayStats,
+          homeColor,
+          awayColor,
+        );
+        const isTie = snap.homeScore === snap.awayScore && !snap.shootout?.winner;
+        this.ftShootoutBtn.classList.toggle('hidden', !isTie);
+        this.renderedModalKey = key;
+      }
+    } else if (this.renderedModalKey !== '') {
+      this.renderedModalKey = '';
     }
   }
 }

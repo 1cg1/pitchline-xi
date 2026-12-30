@@ -4,31 +4,34 @@ import type { MatchSimulation } from '../engine/simulation';
 /**
  * Compact crisp 2D tactical minimap showing all 22 players, ball,
  * possession carrier halo, and active player-drawn run lines.
+ * Static pitch markings are cached once on an offscreen canvas.
  */
 export class TacticalRadar {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
+  private bgCanvas: HTMLCanvasElement;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d')!;
+    this.bgCanvas = document.createElement('canvas');
+    this.bgCanvas.width = canvas.width;
+    this.bgCanvas.height = canvas.height;
+    this.paintStaticBackground();
   }
 
-  render(sim: MatchSimulation): void {
-    const W = this.canvas.width;
-    const H = this.canvas.height;
-    const ctx = this.ctx;
+  private paintStaticBackground(): void {
+    const W = this.bgCanvas.width;
+    const H = this.bgCanvas.height;
+    const ctx = this.bgCanvas.getContext('2d')!;
     const pad = 6;
     const pw = W - pad * 2;
     const ph = H - pad * 2;
-
     const sx = (x: number) => pad + ((x + HALF_LENGTH) / PITCH_LENGTH) * pw;
     const sz = (z: number) => pad + ((z + HALF_WIDTH) / PITCH_WIDTH) * ph;
 
-    ctx.clearRect(0, 0, W, H);
-
     // Pitch turf
-    ctx.fillStyle = 'rgba(13, 46, 28, 0.88)';
+    ctx.fillStyle = 'rgba(13, 46, 28, 0.90)';
     ctx.beginPath();
     ctx.roundRect(0, 0, W, H, 8);
     ctx.fill();
@@ -52,11 +55,26 @@ export class TacticalRadar {
     const penH = (40.32 / PITCH_WIDTH) * ph;
     ctx.strokeRect(pad, sz(0) - penH / 2, penW, penH);
     ctx.strokeRect(W - pad - penW, sz(0) - penH / 2, penW, penH);
+  }
+
+  render(sim: MatchSimulation): void {
+    const W = this.canvas.width;
+    const H = this.canvas.height;
+    const ctx = this.ctx;
+    const pad = 6;
+    const pw = W - pad * 2;
+    const ph = H - pad * 2;
+
+    const sx = (x: number) => pad + ((x + HALF_LENGTH) / PITCH_LENGTH) * pw;
+    const sz = (z: number) => pad + ((z + HALF_WIDTH) / PITCH_WIDTH) * ph;
+
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(this.bgCanvas, 0, 0);
 
     // Active manual run lines
     ctx.lineWidth = 1.3;
-    for (const p of sim.players) {
-      if (p.side !== 'home' || !p.manualOrder || sim.clock >= p.manualOrder.expiresAt) continue;
+    for (const p of sim.homePlayers) {
+      if (!p.manualOrder || sim.clock >= p.manualOrder.expiresAt) continue;
       const last = p.manualOrder.path[p.manualOrder.path.length - 1];
       if (!last) continue;
       ctx.strokeStyle = p.manualOrder.type === 'press' ? 'rgba(244,63,94,0.8)' : 'rgba(74,222,128,0.8)';

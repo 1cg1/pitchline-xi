@@ -184,8 +184,8 @@ export function resolveDrawnStroke(
   const lastPt = rawPoints[rawPoints.length - 1];
   const stroke = measureStrokeCurve(rawPoints);
 
-  const homePlayers = sim.players.filter((p) => p.side === 'home');
-  const awayPlayers = sim.players.filter((p) => p.side === 'away');
+  const homePlayers = sim.homePlayers;
+  const awayPlayers = sim.awayPlayers;
   const attackDir = sim.attackDirHome;
   const oppGoalX = HALF_LENGTH * attackDir;
 

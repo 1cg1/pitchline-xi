@@ -175,6 +175,8 @@ function bootstrap(): void {
   let currentPreview: DrawPreview | null = null;
   let lastPointerClient = { x: 0, y: 0 };
   let lastTickLen = 0;
+  let strokeDirty = false;
+  let radarFrameToggle = 0;
 
   const isPlayableInputPhase = () =>
     !paused &&
@@ -195,7 +197,7 @@ function bootstrap(): void {
     lastPointerClient = { x: e.clientX, y: e.clientY };
     lastTickLen = 0;
     sim.isDrawing = true;
-    currentPreview = resolveDrawnStroke(sim, activeStroke, drawToolMode, shiftHeld || e.button === 2);
+    strokeDirty = true;
   });
 
   canvasHost.addEventListener('pointermove', (e: PointerEvent) => {
@@ -214,8 +216,8 @@ function bootstrap(): void {
         sound.playDrawTick();
         lastTickLen = 0;
       }
+      strokeDirty = true;
     }
-    currentPreview = resolveDrawnStroke(sim, activeStroke, drawToolMode, shiftHeld || (e.buttons & 2) !== 0);
   });
 
   const finishStroke = (e: PointerEvent, cancelled: boolean) => {
@@ -237,6 +239,7 @@ function bootstrap(): void {
     }
     activeStroke = [];
     currentPreview = null;
+    strokeDirty = false;
     hud.updateIntentPill(null, 0, 0);
   };
 
@@ -309,9 +312,10 @@ function bootstrap(): void {
       }
       if (steps >= 6) accumulator = 0;
 
-      // Refresh preview live if ball/players moved slowly underneath cursor
-      if (activePointerId !== null && activeStroke.length > 0) {
+      // Resolve drawn stroke at most once per animation frame (deduplicates 120Hz+ pointermove)
+      if (activePointerId !== null && activeStroke.length > 0 && (strokeDirty || steps > 0)) {
         currentPreview = resolveDrawnStroke(sim, activeStroke, drawToolMode, shiftHeld);
+        strokeDirty = false;
       }
 
       const events = sim.drainEvents();
@@ -334,7 +338,10 @@ function bootstrap(): void {
       snap.phase === 'SET_PIECE' ||
       snap.phase === 'GOAL_CELEBRATION'
     ) {
-      radar.render(sim);
+      // Throttle 2D tactical minimap to ~30Hz (every 2nd frame)
+      if ((radarFrameToggle++ & 1) === 0) {
+        radar.render(sim);
+      }
     }
 
     requestAnimationFrame(frame);

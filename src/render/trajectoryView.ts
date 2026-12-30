@@ -78,6 +78,8 @@ export class TrajectoryView {
 
   // Persistent manual order lines
   private runLines: Array<{ line: THREE.Line; pos: Float32Array; mat: THREE.LineBasicMaterial }> = [];
+  private wasShowingPreview = true;
+  private lastColorHex = -1;
 
   constructor() {
     // 1. Pre-allocated ribbon strip (2 vertices per segment point)
@@ -252,25 +254,32 @@ export class TrajectoryView {
       this.runLines[i].line.visible = false;
     }
 
-    // Hide active preview meshes if nothing is drawn
+    // Hide active preview meshes if nothing is drawn (skip redundant resets when already hidden)
     if (!preview || preview.sampledArc.length < 2) {
-      this.ribbonGeo.setDrawRange(0, 0);
-      this.shadowGeo.setDrawRange(0, 0);
-      this.reticleGroup.visible = false;
-      this.sprintLine.visible = false;
-      this.sprintHead.visible = false;
-      this.goalMarkerGroup.visible = false;
-      this.goalPole.visible = false;
-      this.offsideLine.visible = false;
-      for (const d of this.dotMeshes) d.visible = false;
+      if (this.wasShowingPreview) {
+        this.ribbonGeo.setDrawRange(0, 0);
+        this.shadowGeo.setDrawRange(0, 0);
+        this.reticleGroup.visible = false;
+        this.sprintLine.visible = false;
+        this.sprintHead.visible = false;
+        this.goalMarkerGroup.visible = false;
+        this.goalPole.visible = false;
+        this.offsideLine.visible = false;
+        for (const d of this.dotMeshes) d.visible = false;
+        this.wasShowingPreview = false;
+      }
       return;
     }
+    this.wasShowingPreview = true;
 
     const colorHex = preview.isOverBar || preview.isOffsideWarning
       ? 0xef4444
       : COLOR_MAP[preview.type];
-    this.ribbonMat.color.setHex(colorHex);
-    this.reticleMat.color.setHex(colorHex);
+    if (colorHex !== this.lastColorHex) {
+      this.ribbonMat.color.setHex(colorHex);
+      this.reticleMat.color.setHex(colorHex);
+      this.lastColorHex = colorHex;
+    }
     this.dotMat.color.setHex(preview.isOverBar ? 0xfca5a5 : 0xffffff);
 
     // Build ribbon triangle strip along sampledArc

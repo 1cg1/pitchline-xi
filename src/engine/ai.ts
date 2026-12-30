@@ -47,8 +47,8 @@ export function computeTeamTargets(
 ): void {
   const attackDir: 1 | -1 = side === 'home' ? sim.attackDirHome : (sim.attackDirHome * -1) as 1 | -1;
   const shape = FORMATIONS[formationId];
-  const ownPlayers = sim.players.filter((p) => p.side === side);
-  const oppPlayers = sim.players.filter((p) => p.side !== side);
+  const ownPlayers = side === 'home' ? sim.homePlayers : sim.awayPlayers;
+  const oppPlayers = side === 'home' ? sim.awayPlayers : sim.homePlayers;
   const ballPos: Vec2 = { x: sim.ball.pos.x, z: sim.ball.pos.z };
   const owner = sim.ball.ownerId ? sim.getPlayerById(sim.ball.ownerId) : null;
   const hasPossession =
@@ -318,8 +318,9 @@ export function decideAiBallAction(
   const side = carrier.side;
   const attackDir: 1 | -1 = side === 'home' ? sim.attackDirHome : (sim.attackDirHome * -1) as 1 | -1;
   const oppGoalX = HALF_LENGTH * attackDir;
-  const teammates = sim.players.filter((p) => p.side === side && p.id !== carrier.id);
-  const opponents = sim.players.filter((p) => p.side !== side);
+  const ownAll = side === 'home' ? sim.homePlayers : sim.awayPlayers;
+  const teammates = ownAll.filter((p) => p.id !== carrier.id);
+  const opponents = side === 'home' ? sim.awayPlayers : sim.homePlayers;
   const offsideLineX = getOffsideLineX(sim.players, side, attackDir, carrier.pos.x);
 
   const distToGoal = Math.hypot(oppGoalX - carrier.pos.x, -carrier.pos.z);

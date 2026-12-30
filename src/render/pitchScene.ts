@@ -21,6 +21,7 @@ interface DynamicNet {
   mesh: THREE.Mesh;
   basePositions: Float32Array;
   side: TeamSide; // 'home' = +X goal (home attacks it in 1st half), 'away' = -X goal
+  isDeformed: boolean;
 }
 
 export class PitchScene {
@@ -28,9 +29,11 @@ export class PitchScene {
   private nets: DynamicNet[] = [];
   private flags: THREE.Mesh[] = [];
   private crowdMeshes: THREE.Mesh[] = [];
-  private crowdMat: THREE.MeshStandardMaterial;
+  private crowdMat: THREE.MeshLambertMaterial;
   private ledTex: THREE.CanvasTexture;
+  private ledMat: THREE.MeshLambertMaterial;
   private sunLight: THREE.DirectionalLight;
+  private wasCelebrating = false;
 
   constructor(homeColor: string, awayColor: string) {
     // --- Sky / Atmosphere Dome ---
@@ -62,7 +65,7 @@ export class PitchScene {
     this.sunLight = new THREE.DirectionalLight('#fff1d4', 1.65);
     this.sunLight.position.set(42, 72, 48);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 15;
     this.sunLight.shadow.camera.far = 190;
     const s = 64;
@@ -83,24 +86,21 @@ export class PitchScene {
     const apronW = PITCH_LENGTH * (2048 / (2048 - 220));
     const apronH = PITCH_WIDTH * (1320 / (1320 - 190));
     const pitchGeo = new THREE.PlaneGeometry(apronW, apronH);
-    const pitchMat = new THREE.MeshStandardMaterial({
+    const pitchMat = new THREE.MeshLambertMaterial({
       map: pitchTex,
-      roughness: 0.88,
-      metalness: 0.02,
     });
     const pitchMesh = new THREE.Mesh(pitchGeo, pitchMat);
     pitchMesh.rotation.x = -Math.PI / 2;
     pitchMesh.receiveShadow = true;
     this.group.add(pitchMesh);
 
-    // Outer stadium floor surrounding apron
+    // Outer stadium floor surrounding apron (no shadow sampling outside active pitch)
     const floorMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(320, 260),
-      new THREE.MeshStandardMaterial({ color: '#143321', roughness: 0.96 }),
+      new THREE.MeshLambertMaterial({ color: '#143321' }),
     );
     floorMesh.rotation.x = -Math.PI / 2;
     floorMesh.position.y = -0.08;
-    floorMesh.receiveShadow = true;
     this.group.add(floorMesh);
 
     // --- 3D Goals with Billowing Dynamic Nets ---
@@ -109,12 +109,11 @@ export class PitchScene {
     this.buildGoal(-1, netTex, 'away');
 
     // --- Corner Flags ---
-    const flagMat = new THREE.MeshStandardMaterial({
+    const flagMat = new THREE.MeshLambertMaterial({
       color: '#facc15',
-      roughness: 0.5,
       side: THREE.DoubleSide,
     });
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.35 });
+    const poleMat = new THREE.MeshLambertMaterial({ color: '#f8fafc' });
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
         const cx = sx * HALF_LENGTH;
@@ -132,43 +131,38 @@ export class PitchScene {
 
     // --- Perimeter LED Ad Boards ---
     this.ledTex = createLedBoardTexture(homeColor, awayColor);
-    const ledMat = new THREE.MeshStandardMaterial({
+    this.ledMat = new THREE.MeshLambertMaterial({
       map: this.ledTex,
       emissive: new THREE.Color('#ffffff'),
       emissiveMap: this.ledTex,
       emissiveIntensity: 0.42,
-      roughness: 0.4,
     });
     const boardH = 0.95;
-    const northBoard = new THREE.Mesh(new THREE.BoxGeometry(PITCH_LENGTH + 8, boardH, 0.3), ledMat);
+    const northBoard = new THREE.Mesh(new THREE.BoxGeometry(PITCH_LENGTH + 8, boardH, 0.3), this.ledMat);
     northBoard.position.set(0, boardH / 2, -(HALF_WIDTH + 4.4));
     this.group.add(northBoard);
 
-    const westBoard = new THREE.Mesh(new THREE.BoxGeometry(0.3, boardH, PITCH_WIDTH + 9), ledMat);
+    const westBoard = new THREE.Mesh(new THREE.BoxGeometry(0.3, boardH, PITCH_WIDTH + 9), this.ledMat);
     westBoard.position.set(-(HALF_LENGTH + 4.8), boardH / 2, 0);
     this.group.add(westBoard);
 
-    const eastBoard = new THREE.Mesh(new THREE.BoxGeometry(0.3, boardH, PITCH_WIDTH + 9), ledMat);
+    const eastBoard = new THREE.Mesh(new THREE.BoxGeometry(0.3, boardH, PITCH_WIDTH + 9), this.ledMat);
     eastBoard.position.set(HALF_LENGTH + 4.8, boardH / 2, 0);
     this.group.add(eastBoard);
 
     // Subtle low south board (low enough not to occlude camera)
-    const southBoard = new THREE.Mesh(new THREE.BoxGeometry(PITCH_LENGTH + 8, 0.55, 0.25), ledMat);
+    const southBoard = new THREE.Mesh(new THREE.BoxGeometry(PITCH_LENGTH + 8, 0.55, 0.25), this.ledMat);
     southBoard.position.set(0, 0.275, HALF_WIDTH + 4.4);
     this.group.add(southBoard);
 
     // --- Stylised Stadium Stands, Roofs & Floodlights ---
     const crowdTex = createCrowdTexture(homeColor, awayColor);
-    this.crowdMat = new THREE.MeshStandardMaterial({
+    this.crowdMat = new THREE.MeshLambertMaterial({
       map: crowdTex,
-      roughness: 0.85,
-      metalness: 0.05,
     });
-    const concreteMat = new THREE.MeshStandardMaterial({ color: '#263245', roughness: 0.8 });
-    const roofMat = new THREE.MeshStandardMaterial({
+    const concreteMat = new THREE.MeshLambertMaterial({ color: '#263245' });
+    const roofMat = new THREE.MeshLambertMaterial({
       color: '#e2e8f0',
-      roughness: 0.45,
-      metalness: 0.35,
     });
 
     // North Stand (prominent backdrop!)
@@ -178,7 +172,7 @@ export class PitchScene {
     this.addStand(-(HALF_LENGTH + 14.2), 0, PITCH_WIDTH + 16, 12.0, Math.PI / 2, concreteMat, roofMat);
 
     // 4 Corner Floodlight Pylons
-    const pylonMat = new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.5, roughness: 0.45 });
+    const pylonMat = new THREE.MeshLambertMaterial({ color: '#475569' });
     const lampMat = new THREE.MeshBasicMaterial({ color: '#fff8e1' });
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
@@ -235,10 +229,10 @@ export class PitchScene {
 
   private buildGoal(sideSign: 1 | -1, netTex: THREE.CanvasTexture, netSide: TeamSide): void {
     const gx = sideSign * HALF_LENGTH;
-    const postMat = new THREE.MeshStandardMaterial({
+    const postMat = new THREE.MeshPhongMaterial({
       color: '#f8fafc',
-      roughness: 0.25,
-      metalness: 0.35,
+      shininess: 65,
+      specular: '#cbd5e1',
     });
 
     // Two vertical posts
@@ -296,17 +290,18 @@ export class PitchScene {
       mesh: backNet,
       basePositions: new Float32Array((backGeo.attributes.position as THREE.BufferAttribute).array),
       side: netSide,
+      isDeformed: false,
     });
 
-    // Top net
-    const topNet = new THREE.Mesh(new THREE.PlaneGeometry(GOAL_DEPTH, GOAL_HALF_WIDTH * 2, 6, 12), netMat);
+    // Top net (static — 1x1 segments)
+    const topNet = new THREE.Mesh(new THREE.PlaneGeometry(GOAL_DEPTH, GOAL_HALF_WIDTH * 2, 1, 1), netMat);
     topNet.rotation.x = Math.PI / 2;
     topNet.position.set(gx + sideSign * (GOAL_DEPTH / 2), GOAL_HEIGHT, 0);
     this.group.add(topNet);
 
-    // Side nets
+    // Side nets (static — 1x1 segments)
     for (const pzSign of [-1, 1]) {
-      const sideNet = new THREE.Mesh(new THREE.PlaneGeometry(GOAL_DEPTH, GOAL_HEIGHT, 6, 8), netMat);
+      const sideNet = new THREE.Mesh(new THREE.PlaneGeometry(GOAL_DEPTH, GOAL_HEIGHT, 1, 1), netMat);
       sideNet.position.set(gx + sideSign * (GOAL_DEPTH / 2), GOAL_HEIGHT / 2, pzSign * GOAL_HALF_WIDTH);
       this.group.add(sideNet);
     }
@@ -321,6 +316,9 @@ export class PitchScene {
     const newLed = createLedBoardTexture(homeColor, awayColor);
     this.ledTex.dispose();
     this.ledTex = newLed;
+    this.ledMat.map = newLed;
+    this.ledMat.emissiveMap = newLed;
+    this.ledMat.needsUpdate = true;
   }
 
   update(
@@ -335,29 +333,30 @@ export class PitchScene {
       this.flags[i].rotation.y = Math.sin(time * 3.8 + i) * 0.25 + 0.15;
     }
 
-    // Subtle crowd bounce wave during goal celebrations!
-    for (let i = 0; i < this.crowdMeshes.length; i++) {
-      const m = this.crowdMeshes[i];
-      if (isCelebrating) {
-        m.position.y = 7.25 + Math.abs(Math.sin(time * 9 + i)) * 0.48;
-      } else {
-        m.position.y = 7.25 + Math.sin(time * 1.4 + i) * 0.04;
+    // Crowd bounce wave only during goal celebrations (skip matrix dirties when idle)
+    if (isCelebrating) {
+      for (let i = 0; i < this.crowdMeshes.length; i++) {
+        this.crowdMeshes[i].position.y = 7.25 + Math.abs(Math.sin(time * 9 + i)) * 0.48;
       }
+      this.wasCelebrating = true;
+    } else if (this.wasCelebrating) {
+      for (let i = 0; i < this.crowdMeshes.length; i++) {
+        this.crowdMeshes[i].position.y = 7.25;
+      }
+      this.wasCelebrating = false;
     }
 
-    // Billow the dynamic goal net when scored
+    // Billow the dynamic goal net when scored (skip 270-vertex loop when at rest)
     for (const net of this.nets) {
-      const posAttr = net.mesh.geometry.attributes.position as THREE.BufferAttribute;
-      const arr = posAttr.array as Float32Array;
-      const base = net.basePositions;
-
       if (netImpactPoint && netImpactSide === net.side && netImpactTimer > 0) {
+        const posAttr = net.mesh.geometry.attributes.position as THREE.BufferAttribute;
+        const arr = posAttr.array as Float32Array;
+        const base = net.basePositions;
         const amp = Math.sin((1.6 - netImpactTimer) * 14) * Math.exp(-(1.6 - netImpactTimer) * 2.1) * 0.95;
         const sideSign = net.side === 'home' ? 1 : -1;
         for (let i = 0; i < posAttr.count; i++) {
           const bx = base[i * 3];
           const by = base[i * 3 + 1];
-          // Map local net (bx ≈ z, by ≈ y - GOAL_HEIGHT/2) to impact proximity
           const dz = bx - netImpactPoint.z * (sideSign > 0 ? -1 : 1);
           const dy = by + GOAL_HEIGHT / 2 - netImpactPoint.y;
           const d2 = dz * dz + dy * dy;
@@ -365,16 +364,23 @@ export class PitchScene {
           arr[i * 3 + 2] = base[i * 3 + 2] - Math.abs(ripple) - ripple * 0.35;
         }
         posAttr.needsUpdate = true;
-      } else {
-        // Return cleanly to rest
+        net.isDeformed = true;
+      } else if (net.isDeformed) {
+        const posAttr = net.mesh.geometry.attributes.position as THREE.BufferAttribute;
+        const arr = posAttr.array as Float32Array;
+        const base = net.basePositions;
         let dirty = false;
         for (let i = 0; i < posAttr.count; i++) {
-          if (Math.abs(arr[i * 3 + 2] - base[i * 3 + 2]) > 0.002) {
-            arr[i * 3 + 2] += (base[i * 3 + 2] - arr[i * 3 + 2]) * 0.15;
+          const diff = base[i * 3 + 2] - arr[i * 3 + 2];
+          if (Math.abs(diff) > 0.002) {
+            arr[i * 3 + 2] += diff * 0.15;
             dirty = true;
+          } else {
+            arr[i * 3 + 2] = base[i * 3 + 2];
           }
         }
-        if (dirty) posAttr.needsUpdate = true;
+        posAttr.needsUpdate = true;
+        if (!dirty) net.isDeformed = false;
       }
     }
   }

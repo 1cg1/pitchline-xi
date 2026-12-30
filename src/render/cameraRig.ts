@@ -11,6 +11,8 @@ import type { CameraMode } from '../types/game';
 export class CameraRig {
   private currentPos = new THREE.Vector3(0, 38, 56);
   private currentLook = new THREE.Vector3(0, 0, 0);
+  private targetPos = new THREE.Vector3();
+  private targetLook = new THREE.Vector3();
   private initialized = false;
 
   update(
@@ -20,8 +22,8 @@ export class CameraRig {
     realDt: number,
     elapsed: number,
   ): void {
-    const targetPos = new THREE.Vector3();
-    const targetLook = new THREE.Vector3();
+    const targetPos = this.targetPos;
+    const targetLook = this.targetLook;
 
     const bx = sim.ball.pos.x;
     const bz = sim.ball.pos.z;

@@ -157,6 +157,8 @@ export class MatchSimulation {
   attackDirHome: 1 | -1 = 1; // 1st half home attacks +X, 2nd half swaps to -X
 
   players: PlayerState[] = [];
+  homePlayers: PlayerState[] = [];
+  awayPlayers: PlayerState[] = [];
   ball: BallState = createFreshBall();
 
   homeScore: number = 0;
@@ -248,6 +250,8 @@ export class MatchSimulation {
       this.config.awayFormation,
       (this.attackDirHome * -1) as 1 | -1,
     );
+    this.homePlayers = home;
+    this.awayPlayers = away;
     this.players = [...home, ...away];
     this.playerMap = new Map(this.players.map((p) => [p.id, p]));
   }
@@ -686,7 +690,7 @@ export class MatchSimulation {
     const power = clamp(Math.hypot(solved.vel.x, solved.vel.z) / 30, 0.35, 1.0);
     if (kind === 'shot') {
       const oppGoalCenter = { x: HALF_LENGTH * attackDir, z: 0 };
-      const defenders = this.players.filter((p) => p.side !== side);
+      const defenders = side === 'home' ? this.awayPlayers : this.homePlayers;
       const xg = calculateShotXg(start, oppGoalCenter, defenders);
       this.ball.shotOriginDist = dist2(start, oppGoalCenter);
       this.ball.shotCurveAmt = Math.abs(curveOffset);
@@ -1419,7 +1423,7 @@ export class MatchSimulation {
     this.queuedAction = null;
 
     // Select appropriate taker
-    const own = this.players.filter((p) => p.side === side);
+    const own = side === 'home' ? this.homePlayers : this.awayPlayers;
     let taker: PlayerState;
     if (type === 'GOAL_KICK') {
       taker = own[0]; // GK
@@ -1440,7 +1444,7 @@ export class MatchSimulation {
       const fId = s === 'home' ? this.config.homeFormation : this.config.awayFormation;
       const atkDir: 1 | -1 = s === 'home' ? this.attackDirHome : (this.attackDirHome * -1) as 1 | -1;
       const shape = FORMATIONS[fId];
-      const teamPlayers = this.players.filter((p) => p.side === s);
+      const teamPlayers = s === 'home' ? this.homePlayers : this.awayPlayers;
 
       for (const p of teamPlayers) {
         p.manualOrder = null;

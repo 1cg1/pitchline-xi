@@ -8,16 +8,8 @@ import { PlayerMesh } from './playerMesh';
 import { createBallTexture, createShadowBlobTexture } from './textures';
 import { TrajectoryView } from './trajectoryView';
 
-interface Particle {
-  mesh: THREE.Mesh;
-  vel: THREE.Vector3;
-  life: number;
-  maxLife: number;
-  gravity: number;
-  rotSpeed: number;
-}
-
 const TRAIL_COUNT = 22;
+const MAX_PARTICLES = 96;
 
 export class GameRenderer {
   readonly renderer: THREE.WebGLRenderer;
@@ -39,15 +31,38 @@ export class GameRenderer {
   private trailMat: THREE.MeshBasicMaterial;
   private trailMesh: THREE.Mesh;
 
-  // Lightweight particle pool (turf sprays + goal confetti)
-  private particles: Particle[] = [];
-  private particleGeo = new THREE.PlaneGeometry(0.28, 0.28);
+  // Single InstancedMesh particle pool (1 draw call total, zero runtime allocations)
+  private particleInstanced: THREE.InstancedMesh;
+  private pActive = new Uint8Array(MAX_PARTICLES);
+  private pPosX = new Float32Array(MAX_PARTICLES);
+  private pPosY = new Float32Array(MAX_PARTICLES);
+  private pPosZ = new Float32Array(MAX_PARTICLES);
+  private pVelX = new Float32Array(MAX_PARTICLES);
+  private pVelY = new Float32Array(MAX_PARTICLES);
+  private pVelZ = new Float32Array(MAX_PARTICLES);
+  private pRotX = new Float32Array(MAX_PARTICLES);
+  private pRotY = new Float32Array(MAX_PARTICLES);
+  private pRotSpeed = new Float32Array(MAX_PARTICLES);
+  private pLife = new Float32Array(MAX_PARTICLES);
+  private pMaxLife = new Float32Array(MAX_PARTICLES);
+  private pCursor = 0;
+  private activeParticleCount = 0;
+  private tmpObj = new THREE.Object3D();
+  private tmpColor = new THREE.Color();
 
-  // Raycaster for exact ground picking
+  // Raycaster for exact ground picking (cached rect avoids layout reflow on pointermove)
   private raycaster = new THREE.Raycaster();
   private groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   private ndc = new THREE.Vector2();
   private hitVec = new THREE.Vector3();
+  private projVec = new THREE.Vector3();
+  private canvasRect: DOMRect;
+
+  // Adaptive one-way DPR safety step-down for slower laptop GPUs
+  private currentDpr: number;
+  private dprCheckFrames = 0;
+  private dprCheckAccumMs = 0;
+  private dprDropped = false;
 
   private elapsed = 0;
   private lastHomeKitId = '';
@@ -58,13 +73,15 @@ export class GameRenderer {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.currentDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    this.renderer.setPixelRatio(this.currentDpr);
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
     container.appendChild(this.renderer.domElement);
+    this.canvasRect = this.renderer.domElement.getBoundingClientRect();
 
     this.scene.background = new THREE.Color('#234c70');
     this.scene.fog = new THREE.Fog('#5d8bb0', 115, 255);
@@ -79,14 +96,14 @@ export class GameRenderer {
 
     this.shadowTex = createShadowBlobTexture();
 
-    // 3D Match Ball + contact shadow
+    // 3D Match Ball + contact shadow (MeshPhong keeps crisp specular highlight cheaply)
     const ballTex = createBallTexture();
     this.ballMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(BALL_RADIUS, 20, 16),
-      new THREE.MeshStandardMaterial({
+      new THREE.SphereGeometry(BALL_RADIUS, 16, 12),
+      new THREE.MeshPhongMaterial({
         map: ballTex,
-        roughness: 0.35,
-        metalness: 0.05,
+        shininess: 55,
+        specular: '#94a3b8',
       }),
     );
     this.ballMesh.castShadow = true;
@@ -126,6 +143,25 @@ export class GameRenderer {
     this.trailMesh.frustumCulled = false;
     this.scene.add(this.trailMesh);
 
+    // Pre-allocated InstancedMesh particle pool (1 draw call for all grass sprays + confetti)
+    const particleGeo = new THREE.PlaneGeometry(0.28, 0.28);
+    const particleMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    this.particleInstanced = new THREE.InstancedMesh(particleGeo, particleMat, MAX_PARTICLES);
+    this.particleInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.particleInstanced.frustumCulled = false;
+    this.particleInstanced.count = 0;
+    // Initialize instanceColor and hide unused matrices until spawned
+    this.tmpColor.setHex(0xffffff);
+    this.tmpObj.position.set(0, -100, 0);
+    this.tmpObj.scale.setScalar(0);
+    this.tmpObj.updateMatrix();
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      this.particleInstanced.setColorAt(i, this.tmpColor);
+      this.particleInstanced.setMatrixAt(i, this.tmpObj.matrix);
+    }
+    this.particleInstanced.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.particleInstanced);
+
     this.syncPlayers(sim);
     this.lastHomeKitId = sim.homeClub.id;
     this.lastAwayKitId = sim.awayClub.id + sim.awayActiveKit.primary;
@@ -135,33 +171,35 @@ export class GameRenderer {
     this.camera.aspect = width / Math.max(1, height);
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+    this.canvasRect = this.renderer.domElement.getBoundingClientRect();
   }
 
   /** Project a client viewport coordinate onto the ground pitch plane (y = 0). */
   screenToPitch(clientX: number, clientY: number): Vec2 | null {
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-    this.ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-    this.ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    if (this.canvasRect.width <= 0 || this.canvasRect.height <= 0) {
+      this.canvasRect = this.renderer.domElement.getBoundingClientRect();
+      if (this.canvasRect.width <= 0 || this.canvasRect.height <= 0) return null;
+    }
+    this.ndc.x = ((clientX - this.canvasRect.left) / this.canvasRect.width) * 2 - 1;
+    this.ndc.y = -((clientY - this.canvasRect.top) / this.canvasRect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.ndc, this.camera);
     const hit = this.raycaster.ray.intersectPlane(this.groundPlane, this.hitVec);
     if (!hit) return null;
     return { x: hit.x, z: hit.z };
   }
 
-  /** Project a world 3D coordinate to screen pixel coordinates (for crisp cursor intent pills). */
+  /** Project a world 3D coordinate to screen pixel coordinates. */
   worldToScreen(pos: Vec3): { x: number; y: number } {
-    const v = new THREE.Vector3(pos.x, pos.y, pos.z);
-    v.project(this.camera);
-    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.projVec.set(pos.x, pos.y, pos.z);
+    this.projVec.project(this.camera);
+    const rect = this.canvasRect;
     return {
-      x: ((v.x + 1) / 2) * rect.width + rect.left,
-      y: ((-v.y + 1) / 2) * rect.height + rect.top,
+      x: ((this.projVec.x + 1) / 2) * rect.width + rect.left,
+      y: ((-this.projVec.y + 1) / 2) * rect.height + rect.top,
     };
   }
 
   syncPlayers(sim: MatchSimulation): void {
-    // Rebuild or re-skin player meshes if clubs changed
     const awayKey = sim.awayClub.id + sim.awayActiveKit.primary;
     const kitsChanged = this.lastHomeKitId !== sim.homeClub.id || this.lastAwayKitId !== awayKey;
 
@@ -212,22 +250,32 @@ export class GameRenderer {
     speed: number,
     life: number,
   ): void {
+    let colorDirty = false;
     for (let i = 0; i < count; i++) {
-      const col = palette[i % palette.length];
-      const mat = new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide });
-      const mesh = new THREE.Mesh(this.particleGeo, mat);
-      mesh.position.set(origin.x, origin.y + 0.12, origin.z);
+      const idx = this.pCursor;
+      this.pCursor = (this.pCursor + 1) % MAX_PARTICLES;
+      if (!this.pActive[idx]) this.activeParticleCount++;
+      this.pActive[idx] = 1;
+      this.pPosX[idx] = origin.x;
+      this.pPosY[idx] = origin.y + 0.12;
+      this.pPosZ[idx] = origin.z;
       const ang = Math.random() * Math.PI * 2;
       const spd = speed * (0.4 + Math.random() * 0.7);
-      this.scene.add(mesh);
-      this.particles.push({
-        mesh,
-        vel: new THREE.Vector3(Math.cos(ang) * spd, 2.5 + Math.random() * speed * 0.6, Math.sin(ang) * spd),
-        life,
-        maxLife: life,
-        gravity: 11,
-        rotSpeed: (Math.random() - 0.5) * 14,
-      });
+      this.pVelX[idx] = Math.cos(ang) * spd;
+      this.pVelY[idx] = 2.5 + Math.random() * speed * 0.6;
+      this.pVelZ[idx] = Math.sin(ang) * spd;
+      this.pRotX[idx] = 0;
+      this.pRotY[idx] = 0;
+      this.pRotSpeed[idx] = (Math.random() - 0.5) * 14;
+      this.pLife[idx] = life;
+      this.pMaxLife[idx] = life;
+
+      this.tmpColor.set(palette[i % palette.length]);
+      this.particleInstanced.setColorAt(idx, this.tmpColor);
+      colorDirty = true;
+    }
+    if (colorDirty && this.particleInstanced.instanceColor) {
+      this.particleInstanced.instanceColor.needsUpdate = true;
     }
   }
 
@@ -239,6 +287,22 @@ export class GameRenderer {
   ): void {
     this.elapsed += realDt;
     this.syncPlayers(sim);
+
+    // One-way adaptive DPR fallback if a laptop sustains > 23ms average frame time
+    if (!this.dprDropped && this.currentDpr > 1.0 && sim.phase === 'PLAYING') {
+      this.dprCheckFrames++;
+      this.dprCheckAccumMs += realDt * 1000;
+      if (this.dprCheckFrames >= 90) {
+        const avgMs = this.dprCheckAccumMs / this.dprCheckFrames;
+        if (avgMs > 23) {
+          this.currentDpr = 1.0;
+          this.renderer.setPixelRatio(1.0);
+          this.dprDropped = true;
+        }
+        this.dprCheckFrames = 0;
+        this.dprCheckAccumMs = 0;
+      }
+    }
 
     // Update all 22 player rigs with contextual selection rings
     const ownerId = sim.ball.ownerId;
@@ -320,27 +384,43 @@ export class GameRenderer {
       this.trailGeo.setDrawRange(0, 0);
     }
 
-    // Update particles
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const pt = this.particles[i];
-      pt.life -= realDt;
-      if (pt.life <= 0) {
-        this.scene.remove(pt.mesh);
-        (pt.mesh.material as THREE.Material).dispose();
-        this.particles.splice(i, 1);
-        continue;
+    // Update InstancedMesh particles (zero allocations; skipped completely when none active)
+    if (this.activeParticleCount > 0) {
+      let alive = 0;
+      for (let i = 0; i < MAX_PARTICLES; i++) {
+        if (!this.pActive[i]) continue;
+        this.pLife[i] -= realDt;
+        if (this.pLife[i] <= 0) {
+          this.pActive[i] = 0;
+          this.tmpObj.position.set(0, -100, 0);
+          this.tmpObj.scale.setScalar(0);
+          this.tmpObj.updateMatrix();
+          this.particleInstanced.setMatrixAt(i, this.tmpObj.matrix);
+          continue;
+        }
+        alive++;
+        this.pVelY[i] -= 11 * realDt;
+        this.pPosX[i] += this.pVelX[i] * realDt;
+        this.pPosY[i] += this.pVelY[i] * realDt;
+        this.pPosZ[i] += this.pVelZ[i] * realDt;
+        if (this.pPosY[i] < 0.05) {
+          this.pPosY[i] = 0.05;
+          this.pVelY[i] *= -0.35;
+          this.pVelX[i] *= 0.72;
+          this.pVelZ[i] *= 0.72;
+        }
+        this.pRotX[i] += this.pRotSpeed[i] * realDt;
+        this.pRotY[i] += this.pRotSpeed[i] * 0.7 * realDt;
+        const sc = this.pLife[i] / this.pMaxLife[i];
+        this.tmpObj.position.set(this.pPosX[i], this.pPosY[i], this.pPosZ[i]);
+        this.tmpObj.rotation.set(this.pRotX[i], this.pRotY[i], 0);
+        this.tmpObj.scale.setScalar(sc);
+        this.tmpObj.updateMatrix();
+        this.particleInstanced.setMatrixAt(i, this.tmpObj.matrix);
       }
-      pt.vel.y -= pt.gravity * realDt;
-      pt.mesh.position.addScaledVector(pt.vel, realDt);
-      if (pt.mesh.position.y < 0.05) {
-        pt.mesh.position.y = 0.05;
-        pt.vel.y *= -0.35;
-        pt.vel.x *= 0.72;
-        pt.vel.z *= 0.72;
-      }
-      pt.mesh.rotation.x += pt.rotSpeed * realDt;
-      pt.mesh.rotation.y += pt.rotSpeed * 0.7 * realDt;
-      pt.mesh.scale.setScalar(pt.life / pt.maxLife);
+      this.activeParticleCount = alive;
+      this.particleInstanced.count = alive > 0 ? MAX_PARTICLES : 0;
+      this.particleInstanced.instanceMatrix.needsUpdate = true;
     }
 
     // Update stadium, net billows, crowd bounce, trajectories & camera

@@ -1,7 +1,7 @@
 :root {
-  --bg-glass: rgba(8, 16, 28, 0.78);
-  --bg-glass-strong: rgba(8, 15, 27, 0.90);
-  --border-glass: rgba(255, 255, 255, 0.14);
+  --bg-glass: rgba(8, 16, 28, 0.90);
+  --bg-glass-strong: rgba(8, 15, 27, 0.94);
+  --border-glass: rgba(255, 255, 255, 0.16);
   --text-main: #f8fafc;
   --text-dim: #94a3b8;
   --accent: #fbbf24;
@@ -73,15 +73,17 @@ body,
 /* Live Cursor Intent Pill */
 #intent-pill {
   position: fixed;
+  top: 0;
+  left: 0;
+  will-change: transform;
   pointer-events: none;
   z-index: 40;
   padding: 6px 12px;
   border-radius: 999px;
-  background: rgba(7, 15, 28, 0.92);
+  background: rgba(7, 15, 28, 0.94);
   border: 1.5px solid rgba(255, 255, 255, 0.28);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(8px);
-  transform: translate(-50%, -145%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 8px 24px rgba(0, 0, 0, 0.45);
+  transform: translate3d(-9999px, -9999px, 0) translate(-50%, -145%);
   display: none;
   flex-direction: column;
   align-items: center;
@@ -143,8 +145,7 @@ body,
   border: 1px solid var(--border-glass);
   border-radius: 12px;
   overflow: hidden;
-  backdrop-filter: blur(12px);
-  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.42);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 8px 26px rgba(0, 0, 0, 0.42);
   pointer-events: auto;
 }
 
@@ -225,7 +226,7 @@ body,
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
-  backdrop-filter: blur(10px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   transition: transform 0.1s ease, background 0.15s ease;
 }
 
@@ -275,7 +276,7 @@ body,
   align-items: center;
   gap: 6px;
   z-index: 25;
-  backdrop-filter: blur(12px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 10px 28px rgba(0, 0, 0, 0.42);
 }
 
 #shootout-bar.visible {
@@ -354,9 +355,8 @@ body,
   background: var(--bg-glass-strong);
   border: 1px solid var(--border-glass);
   border-radius: 12px;
-  backdrop-filter: blur(12px);
   pointer-events: auto;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
 .mode-btn {
@@ -470,8 +470,7 @@ body,
   align-items: center;
   justify-content: center;
   padding: 18px;
-  background: radial-gradient(circle at 50% 40%, rgba(7, 17, 26, 0.35), rgba(4, 10, 18, 0.78));
-  backdrop-filter: blur(5px);
+  background: radial-gradient(circle at 50% 40%, rgba(7, 17, 26, 0.42), rgba(4, 10, 18, 0.84));
 }
 
 .overlay.visible {
@@ -482,12 +481,11 @@ body,
   width: min(560px, 100%);
   max-height: 92vh;
   overflow-y: auto;
-  background: rgba(9, 18, 32, 0.90);
+  background: rgba(9, 18, 32, 0.95);
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 20px;
   padding: 24px 26px;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.62);
-  backdrop-filter: blur(18px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 24px 64px rgba(0, 0, 0, 0.62);
 }
 
 .brand-eyebrow {
