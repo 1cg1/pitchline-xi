@@ -13,12 +13,13 @@ import {
 } from '../engine/constants';
 
 /**
- * Procedural crisp mown pitch texture with subtle grass grain, box wear,
- * and razor-sharp white chalk pitch markings.
+ * Procedural power-of-two mown pitch texture (1024x1024) tuned for low VRAM
+ * on integrated laptop GPUs while keeping crisp anti-aliased grass stripes
+ * and white chalk markings.
  */
 export function createPitchTexture(): THREE.CanvasTexture {
-  const W = 2048;
-  const H = 1320;
+  const W = 1024;
+  const H = 1024;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
@@ -29,8 +30,8 @@ export function createPitchTexture(): THREE.CanvasTexture {
   ctx.fillRect(0, 0, W, H);
 
   // Map pitch coords (-HALF_LENGTH..HALF_LENGTH, -HALF_WIDTH..HALF_WIDTH) to canvas with margin
-  const padX = 110;
-  const padZ = 95;
+  const padX = 56;
+  const padZ = 74;
   const pw = W - padX * 2;
   const ph = H - padZ * 2;
   const sx = (x: number) => padX + ((x + PITCH_LENGTH / 2) / PITCH_LENGTH) * pw;
@@ -43,7 +44,7 @@ export function createPitchTexture(): THREE.CanvasTexture {
   const stripeW = pw / stripeCount;
   for (let i = 0; i < stripeCount; i++) {
     ctx.fillStyle = i % 2 === 0 ? '#277a42' : '#2e884b';
-    ctx.fillRect(padX + i * stripeW - 1, padZ - 4, stripeW + 2, ph + 8);
+    ctx.fillRect(padX + i * stripeW - 1, padZ - 3, stripeW + 2, ph + 6);
   }
 
   // Cross-mow faint sheen bands
@@ -54,19 +55,19 @@ export function createPitchTexture(): THREE.CanvasTexture {
 
   // Subtle turf micro-grain noise
   const grainCanvas = document.createElement('canvas');
-  grainCanvas.width = 128;
-  grainCanvas.height = 128;
+  grainCanvas.width = 64;
+  grainCanvas.height = 64;
   const gctx = grainCanvas.getContext('2d')!;
   let seed = 42;
   const rand = () => {
     seed = (seed * 16807) % 2147483647;
     return (seed - 1) / 2147483646;
   };
-  for (let i = 0; i < 3200; i++) {
-    const gx = rand() * 128;
-    const gy = rand() * 128;
+  for (let i = 0; i < 1600; i++) {
+    const gx = rand() * 64;
+    const gy = rand() * 64;
     gctx.fillStyle = rand() > 0.5 ? 'rgba(180,255,190,0.055)' : 'rgba(8,38,18,0.06)';
-    gctx.fillRect(gx, gy, 2, 2);
+    gctx.fillRect(gx, gy, 1.5, 1.5);
   }
   const grainPat = ctx.createPattern(grainCanvas, 'repeat');
   if (grainPat) {
@@ -84,7 +85,7 @@ export function createPitchTexture(): THREE.CanvasTexture {
   for (const sgn of [-1, 1]) {
     const gx = sx(sgn * (PITCH_LENGTH / 2 - 5));
     const gz = sz(0);
-    const wear = ctx.createRadialGradient(gx, gz, 10, gx, gz, dxLen(13));
+    const wear = ctx.createRadialGradient(gx, gz, 5, gx, gz, dxLen(13));
     wear.addColorStop(0, 'rgba(148,136,88,0.16)');
     wear.addColorStop(1, 'rgba(148,136,88,0)');
     ctx.fillStyle = wear;
@@ -94,7 +95,7 @@ export function createPitchTexture(): THREE.CanvasTexture {
   // White chalk markings
   ctx.strokeStyle = 'rgba(250, 252, 250, 0.94)';
   ctx.fillStyle = 'rgba(250, 252, 250, 0.94)';
-  ctx.lineWidth = 5.2;
+  ctx.lineWidth = 3.2;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
 
@@ -112,7 +113,7 @@ export function createPitchTexture(): THREE.CanvasTexture {
   ctx.ellipse(sx(0), sz(0), dxLen(CENTER_CIRCLE_R), dzLen(CENTER_CIRCLE_R), 0, 0, Math.PI * 2);
   ctx.stroke();
   ctx.beginPath();
-  ctx.arc(sx(0), sz(0), 6.5, 0, Math.PI * 2);
+  ctx.arc(sx(0), sz(0), 3.6, 0, Math.PI * 2);
   ctx.fill();
 
   // Boxes on both ends
@@ -138,7 +139,7 @@ export function createPitchTexture(): THREE.CanvasTexture {
     // Penalty spot
     const spotX = sgn * (PITCH_LENGTH / 2 - PENALTY_SPOT_DIST);
     ctx.beginPath();
-    ctx.arc(sx(spotX), sz(0), 5.5, 0, Math.PI * 2);
+    ctx.arc(sx(spotX), sz(0), 3.0, 0, Math.PI * 2);
     ctx.fill();
 
     // Penalty arc
@@ -148,7 +149,7 @@ export function createPitchTexture(): THREE.CanvasTexture {
     ctx.ellipse(sx(spotX), sz(0), dxLen(CENTER_CIRCLE_R), dzLen(CENTER_CIRCLE_R), 0, startAngle, endAngle);
     ctx.stroke();
 
-    // Subtle dark goal-mouth grass line
+    // Subtle goal-mouth grass line
     ctx.strokeStyle = 'rgba(255,255,255,0.45)';
     ctx.beginPath();
     ctx.moveTo(sx(xLine), sz(-GOAL_WIDTH / 2));
@@ -173,13 +174,13 @@ export function createPitchTexture(): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = 2;
   return tex;
 }
 
 const jerseyCache = new Map<string, THREE.CanvasTexture>();
 
-/** Procedural club jersey texture with pattern + crisp squad number on back & chest. */
+/** Procedural club jersey texture (128x128) — 75% less VRAM per kit while keeping sharp numbers. */
 export function createJerseyTexture(
   kit: KitColors,
   number: number,
@@ -194,8 +195,8 @@ export function createJerseyTexture(
   const cached = jerseyCache.get(key);
   if (cached) return cached;
 
-  const W = 256;
-  const H = 256;
+  const W = 128;
+  const H = 128;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
@@ -206,13 +207,13 @@ export function createJerseyTexture(
 
   if (pattern === 'stripes') {
     ctx.fillStyle = secondary;
-    for (let x = 0; x < W; x += 32) {
-      ctx.fillRect(x, 0, 14, H);
+    for (let x = 0; x < W; x += 16) {
+      ctx.fillRect(x, 0, 7, H);
     }
   } else if (pattern === 'hoops') {
     ctx.fillStyle = secondary;
-    for (let y = 0; y < H; y += 36) {
-      ctx.fillRect(0, y, W, 16);
+    for (let y = 0; y < H; y += 18) {
+      ctx.fillRect(0, y, W, 8);
     }
   } else if (pattern === 'sash') {
     ctx.fillStyle = secondary;
@@ -228,9 +229,9 @@ export function createJerseyTexture(
     ctx.fillRect(0, 0, W / 2, H);
   }
 
-  // Collar trim & side accents
+  // Collar trim
   ctx.fillStyle = secondary;
-  ctx.fillRect(0, 0, W, 18);
+  ctx.fillRect(0, 0, W, 9);
 
   // Subtle fabric shading
   const shade = ctx.createLinearGradient(0, 0, 0, H);
@@ -242,10 +243,10 @@ export function createJerseyTexture(
 
   // Crisp squad number badge on center
   ctx.save();
-  ctx.font = '900 108px system-ui, -apple-system, sans-serif';
+  ctx.font = '900 54px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.lineWidth = 10;
+  ctx.lineWidth = 5;
   ctx.strokeStyle = 'rgba(0,0,0,0.45)';
   ctx.strokeText(String(number), W / 2, H * 0.56);
   ctx.fillStyle = numColor;
@@ -258,10 +259,10 @@ export function createJerseyTexture(
   return tex;
 }
 
-/** High-contrast modern geometric football texture so spin & curve read crisply! */
+/** High-contrast modern geometric football texture (256x128). */
 export function createBallTexture(): THREE.CanvasTexture {
-  const W = 512;
-  const H = 256;
+  const W = 256;
+  const H = 128;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
@@ -270,20 +271,19 @@ export function createBallTexture(): THREE.CanvasTexture {
   ctx.fillStyle = '#f8fafc';
   ctx.fillRect(0, 0, W, H);
 
-  // Bold modern hex/chevron panels
   const colors = ['#0f172a', '#0284c7', '#f59e0b'];
   const spots: Array<[number, number, number, string]> = [
-    [64, 64, 34, colors[0]],
-    [192, 64, 34, colors[1]],
-    [320, 64, 34, colors[0]],
-    [448, 64, 34, colors[2]],
-    [128, 128, 36, colors[0]],
-    [256, 128, 36, colors[2]],
-    [384, 128, 36, colors[1]],
-    [64, 192, 34, colors[1]],
-    [192, 192, 34, colors[0]],
-    [320, 192, 34, colors[2]],
-    [448, 192, 34, colors[0]],
+    [32, 32, 17, colors[0]],
+    [96, 32, 17, colors[1]],
+    [160, 32, 17, colors[0]],
+    [224, 32, 17, colors[2]],
+    [64, 64, 18, colors[0]],
+    [128, 64, 18, colors[2]],
+    [192, 64, 18, colors[1]],
+    [32, 96, 17, colors[1]],
+    [96, 96, 17, colors[0]],
+    [160, 96, 17, colors[2]],
+    [224, 96, 17, colors[0]],
   ];
   for (const [cx, cy, r, col] of spots) {
     ctx.fillStyle = col;
@@ -298,7 +298,7 @@ export function createBallTexture(): THREE.CanvasTexture {
     ctx.closePath();
     ctx.fill();
     ctx.strokeStyle = 'rgba(15,23,42,0.5)';
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 1.5;
     ctx.stroke();
   }
 
@@ -309,16 +309,16 @@ export function createBallTexture(): THREE.CanvasTexture {
 
 /** Transparent diamond mesh texture for the 3D goal nets. */
 export function createNetTexture(): THREE.CanvasTexture {
-  const S = 128;
+  const S = 64;
   const canvas = document.createElement('canvas');
   canvas.width = S;
   canvas.height = S;
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, S, S);
   ctx.strokeStyle = 'rgba(248, 250, 252, 0.72)';
-  ctx.lineWidth = 4;
+  ctx.lineWidth = 2;
 
-  const step = 32;
+  const step = 16;
   for (let i = -S; i <= S * 2; i += step) {
     ctx.beginPath();
     ctx.moveTo(i, 0);
@@ -338,10 +338,10 @@ export function createNetTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/** Stylised crowd mosaic texture for stadium stand tiers. */
+/** Stylised crowd mosaic texture (256x128). */
 export function createCrowdTexture(homeColor: string, awayColor: string): THREE.CanvasTexture {
-  const W = 512;
-  const H = 256;
+  const W = 256;
+  const H = 128;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
@@ -350,10 +350,9 @@ export function createCrowdTexture(homeColor: string, awayColor: string): THREE.
   ctx.fillStyle = '#182234';
   ctx.fillRect(0, 0, W, H);
 
-  // Horizontal tier steps
-  for (let y = 0; y < H; y += 16) {
-    ctx.fillStyle = y % 32 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.16)';
-    ctx.fillRect(0, y, W, 16);
+  for (let y = 0; y < H; y += 8) {
+    ctx.fillStyle = y % 16 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.16)';
+    ctx.fillRect(0, y, W, 8);
   }
 
   const palette = [homeColor, homeColor, awayColor, '#e2e8f0', '#cbd5e1', '#fbbf24', '#334155', '#475569'];
@@ -362,15 +361,14 @@ export function createCrowdTexture(homeColor: string, awayColor: string): THREE.
     seed = (seed * 48271) % 2147483647;
     return (seed - 1) / 2147483646;
   };
-  for (let y = 6; y < H; y += 14) {
-    for (let x = 4; x < W; x += 10) {
-      if (rand() < 0.14) continue; // aisle gap / empty seat
+  for (let y = 3; y < H; y += 7) {
+    for (let x = 2; x < W; x += 5) {
+      if (rand() < 0.14) continue;
       ctx.fillStyle = palette[Math.floor(rand() * palette.length)];
-      ctx.fillRect(x + (rand() - 0.5) * 3, y, 6, 8);
-      // head dot
+      ctx.fillRect(x + (rand() - 0.5) * 1.5, y, 3, 4);
       ctx.fillStyle = rand() > 0.45 ? '#e2b992' : '#9c6c46';
       ctx.beginPath();
-      ctx.arc(x + 3, y - 2, 2.2, 0, Math.PI * 2);
+      ctx.arc(x + 1.5, y - 1, 1.1, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -383,10 +381,10 @@ export function createCrowdTexture(homeColor: string, awayColor: string): THREE.
   return tex;
 }
 
-/** Crisp LED perimeter board texture. */
+/** Crisp LED perimeter board texture (512x32). */
 export function createLedBoardTexture(homeColor: string, awayColor: string): THREE.CanvasTexture {
-  const W = 1024;
-  const H = 64;
+  const W = 512;
+  const H = 32;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
@@ -405,7 +403,7 @@ export function createLedBoardTexture(homeColor: string, awayColor: string): THR
   ctx.fillRect(0, 0, W, H);
 
   ctx.fillStyle = '#f8fafc';
-  ctx.font = '800 28px system-ui, -apple-system, sans-serif';
+  ctx.font = '800 15px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const labels = ['PITCHLINE XI', 'DRAW · CURVE · SCORE', 'MATCHDAY LIVE', '11 v 11 TACTICAL'];

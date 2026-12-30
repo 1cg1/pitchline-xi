@@ -265,6 +265,8 @@ export class TrajectoryView {
       if (this.wasShowingPreview) {
         this.ribbonGeo.setDrawRange(0, 0);
         this.shadowGeo.setDrawRange(0, 0);
+        this.ribbonMesh.visible = false;
+        this.shadowLine.visible = false;
         this.reticleGroup.visible = false;
         this.sprintLine.visible = false;
         this.sprintHead.visible = false;
@@ -276,7 +278,11 @@ export class TrajectoryView {
       }
       return;
     }
-    this.wasShowingPreview = true;
+    if (!this.wasShowingPreview) {
+      this.ribbonMesh.visible = true;
+      this.shadowLine.visible = true;
+      this.wasShowingPreview = true;
+    }
 
     const colorHex = preview.isOverBar || preview.isOffsideWarning
       ? 0xef4444

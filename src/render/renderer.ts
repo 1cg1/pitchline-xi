@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { BALL_RADIUS } from '../engine/constants';
 import type { MatchSimulation } from '../engine/simulation';
-import type { CameraMode, DrawPreview, MatchEvent, TeamSide, Vec2, Vec3 } from '../types/game';
+import type { CameraMode, DrawPreview, GfxQuality, MatchEvent, TeamSide, Vec2, Vec3 } from '../types/game';
 import { CameraRig } from './cameraRig';
 import { PitchScene } from './pitchScene';
-import { PlayerMesh } from './playerMesh';
+import { PlayerBatchRenderer } from './playerMesh';
 import { createBallTexture, createShadowBlobTexture } from './textures';
 import { TrajectoryView } from './trajectoryView';
 
@@ -16,7 +16,7 @@ export class GameRenderer {
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
   private pitchScene: PitchScene;
-  private playerMeshes = new Map<string, PlayerMesh>();
+  private playerBatch: PlayerBatchRenderer;
   private trajectoryView = new TrajectoryView();
   private cameraRig = new CameraRig();
 
@@ -58,8 +58,9 @@ export class GameRenderer {
   private projVec = new THREE.Vector3();
   private canvasRect: DOMRect;
 
-  // Adaptive one-way DPR safety step-down for slower laptop GPUs
-  private currentDpr: number;
+  // Quality & adaptive one-way DPR fallback for integrated laptop GPUs
+  private currentQuality: GfxQuality = 'med';
+  private currentDpr: number = 1.0;
   private dprCheckFrames = 0;
   private dprCheckAccumMs = 0;
   private dprDropped = false;
@@ -68,18 +69,16 @@ export class GameRenderer {
   private lastHomeKitId = '';
   private lastAwayKitId = '';
 
-  constructor(container: HTMLElement, sim: MatchSimulation) {
+  constructor(container: HTMLElement, sim: MatchSimulation, initialQuality: GfxQuality = 'med') {
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
+      alpha: false,
+      stencil: false,
       powerPreference: 'high-performance',
     });
-    this.currentDpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    this.renderer.setPixelRatio(this.currentDpr);
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
-    this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMapping = THREE.NoToneMapping;
     container.appendChild(this.renderer.domElement);
     this.canvasRect = this.renderer.domElement.getBoundingClientRect();
 
@@ -96,7 +95,11 @@ export class GameRenderer {
 
     this.shadowTex = createShadowBlobTexture();
 
-    // 3D Match Ball + contact shadow (MeshPhong keeps crisp specular highlight cheaply)
+    // Instanced 22-player batch renderer (~32 draw calls total instead of ~330)
+    this.playerBatch = new PlayerBatchRenderer(sim, this.shadowTex);
+    this.scene.add(this.playerBatch.group);
+
+    // 3D Match Ball + contact shadow
     const ballTex = createBallTexture();
     this.ballMesh = new THREE.Mesh(
       new THREE.SphereGeometry(BALL_RADIUS, 16, 12),
@@ -106,7 +109,6 @@ export class GameRenderer {
         specular: '#94a3b8',
       }),
     );
-    this.ballMesh.castShadow = true;
     this.scene.add(this.ballMesh);
 
     this.ballShadow = new THREE.Mesh(
@@ -141,16 +143,17 @@ export class GameRenderer {
     });
     this.trailMesh = new THREE.Mesh(this.trailGeo, this.trailMat);
     this.trailMesh.frustumCulled = false;
+    this.trailMesh.visible = false;
     this.scene.add(this.trailMesh);
 
-    // Pre-allocated InstancedMesh particle pool (1 draw call for all grass sprays + confetti)
+    // Pre-allocated InstancedMesh particle pool (1 draw call, hidden when idle)
     const particleGeo = new THREE.PlaneGeometry(0.28, 0.28);
     const particleMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
     this.particleInstanced = new THREE.InstancedMesh(particleGeo, particleMat, MAX_PARTICLES);
     this.particleInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.particleInstanced.frustumCulled = false;
+    this.particleInstanced.visible = false;
     this.particleInstanced.count = 0;
-    // Initialize instanceColor and hide unused matrices until spawned
     this.tmpColor.setHex(0xffffff);
     this.tmpObj.position.set(0, -100, 0);
     this.tmpObj.scale.setScalar(0);
@@ -162,9 +165,42 @@ export class GameRenderer {
     this.particleInstanced.instanceMatrix.needsUpdate = true;
     this.scene.add(this.particleInstanced);
 
-    this.syncPlayers(sim);
+    this.setGfxQuality(initialQuality);
     this.lastHomeKitId = sim.homeClub.id;
     this.lastAwayKitId = sim.awayClub.id + sim.awayActiveKit.primary;
+  }
+
+  /**
+   * Apply graphics quality preset tailored for integrated laptops:
+   * - low:  0.75× resolution, no real-time shadow pass (elongated sun shadow blobs ON)
+   * - med:  1.00× resolution, no real-time shadow pass (elongated sun shadow blobs ON) [default]
+   * - high: up to 1.5× resolution, 1024×1024 PCFShadowMap real-time shadows ON
+   */
+  setGfxQuality(quality: GfxQuality): void {
+    this.currentQuality = quality;
+    this.dprDropped = false;
+    this.dprCheckFrames = 0;
+    this.dprCheckAccumMs = 0;
+
+    const realShadows = quality === 'high';
+    this.currentDpr =
+      quality === 'low'
+        ? 0.75
+        : quality === 'med'
+          ? 1.0
+          : Math.min(window.devicePixelRatio || 1, 1.5);
+
+    this.renderer.setPixelRatio(this.currentDpr);
+    this.renderer.shadowMap.enabled = realShadows;
+    this.pitchScene.setRealShadows(realShadows);
+    this.playerBatch.setCastShadows(realShadows);
+    this.playerBatch.setSunShadowsVisible(!realShadows);
+    this.ballMesh.castShadow = realShadows;
+    this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  getGfxQuality(): GfxQuality {
+    return this.currentQuality;
   }
 
   resize(width: number, height: number): void {
@@ -201,26 +237,8 @@ export class GameRenderer {
 
   syncPlayers(sim: MatchSimulation): void {
     const awayKey = sim.awayClub.id + sim.awayActiveKit.primary;
-    const kitsChanged = this.lastHomeKitId !== sim.homeClub.id || this.lastAwayKitId !== awayKey;
-
-    if (this.playerMeshes.size === 0) {
-      for (const p of sim.players) {
-        const kit = p.side === 'home' ? sim.homeClub.kits : sim.awayActiveKit;
-        const pm = new PlayerMesh(p, kit, this.shadowTex);
-        this.playerMeshes.set(p.id, pm);
-        this.scene.add(pm.group);
-      }
-      this.lastHomeKitId = sim.homeClub.id;
-      this.lastAwayKitId = awayKey;
-      return;
-    }
-
-    if (kitsChanged) {
-      for (const p of sim.players) {
-        const pm = this.playerMeshes.get(p.id);
-        const kit = p.side === 'home' ? sim.homeClub.kits : sim.awayActiveKit;
-        pm?.updateKit(p, kit);
-      }
+    if (this.lastHomeKitId !== sim.homeClub.id || this.lastAwayKitId !== awayKey) {
+      this.playerBatch.updateKits(sim);
       this.pitchScene.updateClubTheme(sim.homeClub.kits.primary, sim.awayActiveKit.primary);
       this.lastHomeKitId = sim.homeClub.id;
       this.lastAwayKitId = awayKey;
@@ -277,6 +295,7 @@ export class GameRenderer {
     if (colorDirty && this.particleInstanced.instanceColor) {
       this.particleInstanced.instanceColor.needsUpdate = true;
     }
+    this.particleInstanced.visible = true;
   }
 
   render(
@@ -289,50 +308,24 @@ export class GameRenderer {
     this.elapsed += realDt;
     this.syncPlayers(sim);
 
-    // One-way adaptive DPR fallback if a laptop sustains > 23ms average frame time
-    if (!this.dprDropped && this.currentDpr > 1.0 && sim.phase === 'PLAYING') {
+    // One-way adaptive DPR fallback if a laptop sustains > 22ms (< 45fps) during live play
+    if (!this.dprDropped && this.currentDpr > 0.75 && sim.phase === 'PLAYING') {
       this.dprCheckFrames++;
       this.dprCheckAccumMs += realDt * 1000;
       if (this.dprCheckFrames >= 90) {
         const avgMs = this.dprCheckAccumMs / this.dprCheckFrames;
-        if (avgMs > 23) {
-          this.currentDpr = 1.0;
-          this.renderer.setPixelRatio(1.0);
-          this.dprDropped = true;
+        if (avgMs > 22) {
+          this.currentDpr = this.currentDpr > 1.0 ? 1.0 : 0.75;
+          this.renderer.setPixelRatio(this.currentDpr);
+          if (this.currentDpr <= 0.75) this.dprDropped = true;
         }
         this.dprCheckFrames = 0;
         this.dprCheckAccumMs = 0;
       }
     }
 
-    // Update all 22 player rigs with contextual selection rings
-    const ownerId = sim.ball.ownerId;
-    const intendedId = sim.ball.passInProgress ? sim.ball.intendedReceiverId : null;
-    for (const p of sim.players) {
-      const pm = this.playerMeshes.get(p.id);
-      if (!pm) continue;
-      let ringColor: string | null = null;
-      let ringOpacity = 0;
-
-      if (ownerId === p.id) {
-        ringColor = p.side === localSide ? '#fbbf24' : '#f43f5e';
-        ringOpacity = 0.92;
-      } else if (preview?.targetPlayerId === p.id) {
-        ringColor = preview.isOffsideWarning ? '#ef4444' : '#4ade80';
-        ringOpacity = 0.9;
-      } else if (preview?.actorId === p.id && p.side === localSide) {
-        ringColor = '#38bdf8';
-        ringOpacity = 0.85;
-      } else if (intendedId === p.id && p.side === localSide) {
-        ringColor = '#22d3ee';
-        ringOpacity = 0.78;
-      } else if (p.side === localSide && p.manualOrder && sim.clock < p.manualOrder.expiresAt) {
-        ringColor = p.manualOrder.type === 'press' ? '#f43f5e' : '#4ade80';
-        ringOpacity = 0.55;
-      }
-
-      pm.updateFromState(p, ringColor, ringOpacity, this.elapsed);
-    }
+    // Batched update for all 22 articulated players + shadows + selection rings
+    this.playerBatch.update(sim, preview, localSide, this.elapsed);
 
     // Update 3D ball & spinning rotation
     const bp = sim.ball.pos;
@@ -347,7 +340,7 @@ export class GameRenderer {
     this.ballShadow.position.set(bp.x, 0.03, bp.z);
     this.ballShadow.scale.setScalar(shScale);
 
-    // Update tapered glowing ball trail
+    // Update tapered glowing ball trail (hidden when inactive)
     if (sim.ball.trailType !== 'none' && sim.ball.ownerId === null) {
       this.trailHistory.unshift({ x: bp.x, y: bp.y, z: bp.z });
       if (this.trailHistory.length > TRAIL_COUNT) this.trailHistory.pop();
@@ -379,13 +372,15 @@ export class GameRenderer {
         this.trailPos[base + 4] = cur.y;
         this.trailPos[base + 5] = cur.z + pz;
       }
+      this.trailMesh.visible = true;
       this.trailGeo.setDrawRange(0, (n - 1) * 6);
       this.trailGeo.attributes.position.needsUpdate = true;
-    } else {
+    } else if (this.trailMesh.visible) {
+      this.trailMesh.visible = false;
       this.trailGeo.setDrawRange(0, 0);
     }
 
-    // Update InstancedMesh particles (zero allocations; skipped completely when none active)
+    // Update InstancedMesh particles (hidden completely when none active)
     if (this.activeParticleCount > 0) {
       let alive = 0;
       for (let i = 0; i < MAX_PARTICLES; i++) {
@@ -421,6 +416,7 @@ export class GameRenderer {
       }
       this.activeParticleCount = alive;
       this.particleInstanced.count = alive > 0 ? MAX_PARTICLES : 0;
+      this.particleInstanced.visible = alive > 0;
       this.particleInstanced.instanceMatrix.needsUpdate = true;
     }
 

@@ -17,6 +17,7 @@ import type {
   CameraMode,
   DrawPreview,
   DrawToolMode,
+  GfxQuality,
   LobbyState,
   MatchConfigPrefs,
   MatchEvent,
@@ -36,6 +37,7 @@ const DEFAULT_PREFS: MatchConfigPrefs = {
   slowMoMode: 'smooth',
   offsideEnabled: true,
   cameraMode: 'broadcast',
+  gfxQuality: 'med',
   muted: false,
 };
 
@@ -373,6 +375,13 @@ function bootstrap(): void {
       hud.setCameraLabel(prefs.cameraMode);
       savePrefs(prefs);
     },
+    onCycleGfx: () => {
+      const order: GfxQuality[] = ['low', 'med', 'high'];
+      prefs.gfxQuality = order[(order.indexOf(prefs.gfxQuality) + 1) % order.length];
+      renderer.setGfxQuality(prefs.gfxQuality);
+      hud.setGfxLabel(prefs.gfxQuality);
+      savePrefs(prefs);
+    },
     onToggleMute: () => {
       sound.unlock();
       prefs.muted = sound.toggleMute();
@@ -492,11 +501,12 @@ function bootstrap(): void {
   });
 
   hud.setCameraLabel(prefs.cameraMode);
+  hud.setGfxLabel(prefs.gfxQuality);
   hud.setMuteLabel(prefs.muted);
   hud.updateLobby(lobby);
 
   const canvasHost = root.querySelector('#canvas-host') as HTMLElement;
-  const renderer = new GameRenderer(canvasHost, sim);
+  const renderer = new GameRenderer(canvasHost, sim, prefs.gfxQuality);
   const radar = new TacticalRadar(hud.getRadarCanvas());
 
   // Auto-open online tab & join if URL contains ?join=XXXXXX
@@ -729,7 +739,8 @@ function bootstrap(): void {
       snap.phase === 'SET_PIECE' ||
       snap.phase === 'GOAL_CELEBRATION'
     ) {
-      if ((radarFrameToggle++ & 1) === 0) {
+      const radarMask = prefs.gfxQuality === 'low' ? 3 : 1;
+      if ((radarFrameToggle++ & radarMask) === 0) {
         radar.render(sim, localSide);
       }
     }

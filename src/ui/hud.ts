@@ -6,6 +6,7 @@ import type {
   DrawPreview,
   DrawToolMode,
   FormationId,
+  GfxQuality,
   HudSnapshot,
   LobbyState,
   MatchConfigPrefs,
@@ -22,6 +23,7 @@ export interface HudCallbacks {
   onMainMenu: () => void;
   onTogglePause: () => void;
   onCycleCamera: () => void;
+  onCycleGfx: () => void;
   onToggleMute: () => void;
   onChangeDrawMode: (mode: DrawToolMode) => void;
   onChangeMentality: (m: Mentality) => void;
@@ -112,6 +114,7 @@ export class GameHud {
   private lastLocalSideKey = '';
 
   private camBtn!: HTMLButtonElement;
+  private gfxBtn!: HTMLButtonElement;
   private muteBtn!: HTMLButtonElement;
   private setPiecePill!: HTMLElement;
   private goalBanner!: HTMLElement;
@@ -215,6 +218,7 @@ export class GameHud {
         </div>
         <div class="hud-actions">
           <span class="p2p-badge hidden" id="p2p-badge">P2P</span>
+          <button class="icon-btn" id="btn-gfx" title="Cycle Graphics Quality">GFX · MED</button>
           <button class="icon-btn" id="btn-cam" title="Switch Camera (C)">CAM</button>
           <button class="icon-btn" id="btn-mute" title="Toggle Audio">SFX</button>
           <button class="icon-btn" id="btn-pause" title="Pause (Esc)">II</button>
@@ -307,10 +311,11 @@ export class GameHud {
                 </div>
               </div>
               <div class="field">
-                <label>Slow-Mo &amp; Offside</label>
+                <label>Slow-Mo, Offside &amp; Graphics</label>
                 <div class="chip-row">
                   <button class="chip" id="pre-slomo">Smooth</button>
                   <button class="chip" id="pre-offside">Offside: On</button>
+                  <button class="chip" id="pre-gfx">GFX: MED</button>
                 </div>
               </div>
             </div>
@@ -495,6 +500,7 @@ export class GameHud {
     this.btnPauseMenu = this.root.querySelector('#btn-pause-menu')!;
 
     this.camBtn = this.root.querySelector('#btn-cam')!;
+    this.gfxBtn = this.root.querySelector('#btn-gfx')!;
     this.muteBtn = this.root.querySelector('#btn-mute')!;
     this.setPiecePill = this.root.querySelector('#set-piece-pill')!;
     this.goalBanner = this.root.querySelector('#goal-banner')!;
@@ -590,6 +596,10 @@ export class GameHud {
       this.syncPrefsUI();
     });
 
+    this.root.querySelector('#pre-gfx')!.addEventListener('click', () => {
+      this.cb.onCycleGfx();
+    });
+
     this.root.querySelector('#btn-kickoff')!.addEventListener('click', () => this.cb.onStartMatch());
     this.root.querySelector('#btn-2nd-half')!.addEventListener('click', () => this.cb.onStartSecondHalf());
     this.ftShootoutBtn.addEventListener('click', () => this.cb.onStartShootout());
@@ -606,6 +616,7 @@ export class GameHud {
     });
 
     this.camBtn.addEventListener('click', () => this.cb.onCycleCamera());
+    this.gfxBtn.addEventListener('click', () => this.cb.onCycleGfx());
     this.muteBtn.addEventListener('click', () => this.cb.onToggleMute());
     this.root.querySelector('#btn-pause')!.addEventListener('click', () => this.cb.onTogglePause());
 
@@ -787,6 +798,13 @@ export class GameHud {
       tactical: 'CAM · HIGH',
     };
     this.camBtn.textContent = labels[mode];
+  }
+
+  setGfxLabel(q: GfxQuality): void {
+    const label = q.toUpperCase();
+    this.gfxBtn.textContent = `GFX · ${label}`;
+    const preGfx = this.root.querySelector('#pre-gfx');
+    if (preGfx) preGfx.textContent = `GFX: ${label}`;
   }
 
   setMuteLabel(muted: boolean): void {

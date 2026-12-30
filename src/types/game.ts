@@ -49,6 +49,8 @@ export type Mentality = 'high-press' | 'balanced' | 'low-block';
 
 export type CameraMode = 'broadcast' | 'score' | 'tactical';
 
+export type GfxQuality = 'low' | 'med' | 'high';
+
 export type DrawToolMode = 'auto' | 'loft' | 'dribble';
 
 export type MatchPhase =
@@ -378,5 +380,6 @@ export interface MatchConfigPrefs {
   slowMoMode: SlowMoMode;
   offsideEnabled: boolean;
   cameraMode: CameraMode;
+  gfxQuality: GfxQuality;
   muted: boolean;
 }

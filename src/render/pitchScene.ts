@@ -33,38 +33,47 @@ export class PitchScene {
   private ledTex: THREE.CanvasTexture;
   private ledMat: THREE.MeshLambertMaterial;
   private sunLight: THREE.DirectionalLight;
+  private pitchMesh: THREE.Mesh;
   private wasCelebrating = false;
 
   constructor(homeColor: string, awayColor: string) {
-    // --- Sky / Atmosphere Dome ---
-    const skyGeo = new THREE.SphereGeometry(260, 24, 16);
+    // --- Sky / Atmosphere Dome (early-Z skips sky pixels occluded by pitch/stands) ---
+    const skyGeo = new THREE.SphereGeometry(260, 20, 12);
     const skyCanvas = document.createElement('canvas');
     skyCanvas.width = 16;
-    skyCanvas.height = 256;
+    skyCanvas.height = 128;
     const sctx = skyCanvas.getContext('2d')!;
-    const grad = sctx.createLinearGradient(0, 0, 0, 256);
+    const grad = sctx.createLinearGradient(0, 0, 0, 128);
     grad.addColorStop(0, '#1e4268');
     grad.addColorStop(0.36, '#3b73a5');
     grad.addColorStop(0.55, '#89b4d4');
     grad.addColorStop(0.68, '#f0c792');
     grad.addColorStop(1, '#1d3a2c');
     sctx.fillStyle = grad;
-    sctx.fillRect(0, 0, 16, 256);
+    sctx.fillRect(0, 0, 16, 128);
     const skyTex = new THREE.CanvasTexture(skyCanvas);
     skyTex.colorSpace = THREE.SRGBColorSpace;
     const skyDome = new THREE.Mesh(
       skyGeo,
-      new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, depthWrite: false }),
+      new THREE.MeshBasicMaterial({
+        map: skyTex,
+        side: THREE.BackSide,
+        depthTest: true,
+        depthWrite: false,
+      }),
     );
+    skyDome.renderOrder = 10;
+    skyDome.updateMatrix();
+    skyDome.matrixAutoUpdate = false;
     this.group.add(skyDome);
 
-    // --- Golden-Hour Broadcast Lighting ---
-    const hemi = new THREE.HemisphereLight('#d4ecff', '#2b5e34', 0.92);
+    // --- Golden-Hour Broadcast Lighting (tuned for NoToneMapping) ---
+    const hemi = new THREE.HemisphereLight('#d4ecff', '#2b5e34', 0.86);
     this.group.add(hemi);
 
-    this.sunLight = new THREE.DirectionalLight('#fff1d4', 1.65);
+    this.sunLight = new THREE.DirectionalLight('#fff1d4', 1.38);
     this.sunLight.position.set(42, 72, 48);
-    this.sunLight.castShadow = true;
+    this.sunLight.castShadow = false;
     this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 15;
     this.sunLight.shadow.camera.far = 190;
@@ -77,30 +86,36 @@ export class PitchScene {
     this.group.add(this.sunLight);
 
     // Cool sky rim fill from opposite side so player backs & kits pop crisply
-    const rim = new THREE.DirectionalLight('#8ec5ff', 0.55);
+    const rim = new THREE.DirectionalLight('#8ec5ff', 0.48);
     rim.position.set(-45, 38, -50);
     this.group.add(rim);
 
-    // --- Pitch Surface (matches canvas aspect with apron margin) ---
+    // --- Pitch Surface (matches 1024x1024 canvas aspect with apron margin) ---
     const pitchTex = createPitchTexture();
-    const apronW = PITCH_LENGTH * (2048 / (2048 - 220));
-    const apronH = PITCH_WIDTH * (1320 / (1320 - 190));
+    const apronW = PITCH_LENGTH * (1024 / (1024 - 112));
+    const apronH = PITCH_WIDTH * (1024 / (1024 - 148));
     const pitchGeo = new THREE.PlaneGeometry(apronW, apronH);
     const pitchMat = new THREE.MeshLambertMaterial({
       map: pitchTex,
     });
-    const pitchMesh = new THREE.Mesh(pitchGeo, pitchMat);
-    pitchMesh.rotation.x = -Math.PI / 2;
-    pitchMesh.receiveShadow = true;
-    this.group.add(pitchMesh);
+    this.pitchMesh = new THREE.Mesh(pitchGeo, pitchMat);
+    this.pitchMesh.rotation.x = -Math.PI / 2;
+    this.pitchMesh.receiveShadow = false;
+    this.pitchMesh.renderOrder = 0;
+    this.pitchMesh.updateMatrix();
+    this.pitchMesh.matrixAutoUpdate = false;
+    this.group.add(this.pitchMesh);
 
-    // Outer stadium floor surrounding apron (no shadow sampling outside active pitch)
+    // Outer stadium floor surrounding apron (early-Z skips pixels behind pitch)
     const floorMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(320, 260),
       new THREE.MeshLambertMaterial({ color: '#143321' }),
     );
     floorMesh.rotation.x = -Math.PI / 2;
     floorMesh.position.y = -0.08;
+    floorMesh.renderOrder = 1;
+    floorMesh.updateMatrix();
+    floorMesh.matrixAutoUpdate = false;
     this.group.add(floorMesh);
 
     // --- 3D Goals with Billowing Dynamic Nets ---
@@ -140,19 +155,27 @@ export class PitchScene {
     const boardH = 0.95;
     const northBoard = new THREE.Mesh(new THREE.BoxGeometry(PITCH_LENGTH + 8, boardH, 0.3), this.ledMat);
     northBoard.position.set(0, boardH / 2, -(HALF_WIDTH + 4.4));
+    northBoard.updateMatrix();
+    northBoard.matrixAutoUpdate = false;
     this.group.add(northBoard);
 
     const westBoard = new THREE.Mesh(new THREE.BoxGeometry(0.3, boardH, PITCH_WIDTH + 9), this.ledMat);
     westBoard.position.set(-(HALF_LENGTH + 4.8), boardH / 2, 0);
+    westBoard.updateMatrix();
+    westBoard.matrixAutoUpdate = false;
     this.group.add(westBoard);
 
     const eastBoard = new THREE.Mesh(new THREE.BoxGeometry(0.3, boardH, PITCH_WIDTH + 9), this.ledMat);
     eastBoard.position.set(HALF_LENGTH + 4.8, boardH / 2, 0);
+    eastBoard.updateMatrix();
+    eastBoard.matrixAutoUpdate = false;
     this.group.add(eastBoard);
 
     // Subtle low south board (low enough not to occlude camera)
     const southBoard = new THREE.Mesh(new THREE.BoxGeometry(PITCH_LENGTH + 8, 0.55, 0.25), this.ledMat);
     southBoard.position.set(0, 0.275, HALF_WIDTH + 4.4);
+    southBoard.updateMatrix();
+    southBoard.matrixAutoUpdate = false;
     this.group.add(southBoard);
 
     // --- Stylised Stadium Stands, Roofs & Floodlights ---
@@ -215,6 +238,8 @@ export class PitchScene {
     // Structural backing wall
     const backWall = new THREE.Mesh(new THREE.BoxGeometry(length + 1, tierHeight + 2.5, 1.6), concreteMat);
     backWall.position.set(0, tierHeight / 2 + 1, -depth * 0.65);
+    backWall.updateMatrix();
+    backWall.matrixAutoUpdate = false;
     stand.add(backWall);
 
     // Stadium cantilever roof canopy
@@ -222,6 +247,8 @@ export class PitchScene {
     roof.position.set(0, tierHeight + 2.6, -depth * 0.18);
     roof.rotation.x = 0.08;
     roof.castShadow = false;
+    roof.updateMatrix();
+    roof.matrixAutoUpdate = false;
     stand.add(roof);
 
     this.group.add(stand);
@@ -305,6 +332,11 @@ export class PitchScene {
       sideNet.position.set(gx + sideSign * (GOAL_DEPTH / 2), GOAL_HEIGHT / 2, pzSign * GOAL_HALF_WIDTH);
       this.group.add(sideNet);
     }
+  }
+
+  setRealShadows(enabled: boolean): void {
+    this.sunLight.castShadow = enabled;
+    this.pitchMesh.receiveShadow = enabled;
   }
 
   updateClubTheme(homeColor: string, awayColor: string): void {

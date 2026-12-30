@@ -1,326 +1,448 @@
 import * as THREE from 'three';
-import type { KitColors, PlayerState } from '../types/game';
+import type { MatchSimulation } from '../engine/simulation';
+import type { DrawPreview, TeamSide } from '../types/game';
 import { createJerseyTexture } from './textures';
 
-// Module-level shared geometries (reused across all 22 player rigs — zero duplicate GPU buffers)
-let sharedGeos: {
-  shadowPlane: THREE.PlaneGeometry;
-  ring: THREE.RingGeometry;
-  torso: THREE.BoxGeometry;
-  shorts: THREE.BoxGeometry;
-  head: THREE.SphereGeometry;
-  hair: THREE.SphereGeometry;
-  sleeve: THREE.CylinderGeometry;
-  forearm: THREE.CylinderGeometry;
-  thigh: THREE.CylinderGeometry;
-  sock: THREE.CylinderGeometry;
-  boot: THREE.BoxGeometry;
-} | null = null;
+const PLAYER_COUNT = 22;
 
-function getSharedGeos() {
-  if (!sharedGeos) {
-    sharedGeos = {
-      shadowPlane: new THREE.PlaneGeometry(1.55, 1.55),
-      ring: new THREE.RingGeometry(0.68, 0.90, 24),
-      torso: new THREE.BoxGeometry(0.56, 0.62, 0.32),
-      shorts: new THREE.BoxGeometry(0.54, 0.30, 0.31),
-      head: new THREE.SphereGeometry(0.20, 10, 8),
-      hair: new THREE.SphereGeometry(0.212, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
-      sleeve: new THREE.CylinderGeometry(0.082, 0.074, 0.24, 6),
-      forearm: new THREE.CylinderGeometry(0.068, 0.058, 0.34, 6),
-      thigh: new THREE.CylinderGeometry(0.105, 0.088, 0.34, 6),
-      sock: new THREE.CylinderGeometry(0.085, 0.072, 0.36, 6),
-      boot: new THREE.BoxGeometry(0.14, 0.10, 0.26),
-    };
-  }
-  return sharedGeos;
+interface PlayerRig {
+  id: string;
+  root: THREE.Object3D;
+  bodyPivot: THREE.Object3D;
+  leftArm: THREE.Object3D;
+  rightArm: THREE.Object3D;
+  leftLeg: THREE.Object3D;
+  rightLeg: THREE.Object3D;
+  torsoMesh: THREE.Mesh;
+  shirtMat: THREE.MeshLambertMaterial;
+  ringMesh: THREE.Mesh;
+  ringMat: THREE.MeshBasicMaterial;
+  ringVisible: boolean;
+  lastRingColor: string;
+  isGk: boolean;
 }
 
-// Shared cached Lambert materials keyed by color hex
-const lambertCache = new Map<string, THREE.MeshLambertMaterial>();
-function getLambert(color: string): THREE.MeshLambertMaterial {
-  let mat = lambertCache.get(color);
-  if (!mat) {
-    mat = new THREE.MeshLambertMaterial({ color });
-    lambertCache.set(color, mat);
-  }
-  return mat;
-}
+/**
+ * Instanced batch renderer for all 22 articulated footballers.
+ * Cuts ~330 individual draw calls down to ~32 draw calls total while preserving
+ * full procedural run/kick/slide/dive/celebrate animations, club jerseys, and numbers.
+ *
+ * Includes a single-draw-call directional sun-shadow plane layer so LOW/MED presets
+ * render crisp afternoon player shadows with ZERO shadow-map pass!
+ */
+export class PlayerBatchRenderer {
+  group = new THREE.Group();
+  private rigs: PlayerRig[] = [];
 
-let sharedShadowMat: THREE.MeshBasicMaterial | null = null;
-function getSharedShadowMat(shadowTex: THREE.CanvasTexture): THREE.MeshBasicMaterial {
-  if (!sharedShadowMat) {
-    sharedShadowMat = new THREE.MeshBasicMaterial({
+  // 10 shared InstancedMeshes across all 22 players
+  private contactShadows: THREE.InstancedMesh;
+  private sunShadows: THREE.InstancedMesh;
+  private shortsInst: THREE.InstancedMesh;
+  private headsInst: THREE.InstancedMesh;
+  private hairsInst: THREE.InstancedMesh;
+  private sleevesInst: THREE.InstancedMesh;
+  private forearmsInst: THREE.InstancedMesh;
+  private thighsInst: THREE.InstancedMesh;
+  private socksInst: THREE.InstancedMesh;
+  private bootsInst: THREE.InstancedMesh;
+
+  // Precomputed static local offsets relative to each pivot
+  private offShorts = new THREE.Matrix4().makeTranslation(0, 0.84, 0);
+  private offHead = new THREE.Matrix4().makeTranslation(0, 1.72, 0);
+  private offHair = new THREE.Matrix4().makeTranslation(0, 1.75, -0.02);
+  private offSleeve = new THREE.Matrix4().makeTranslation(0, -0.1, 0);
+  private offForearm = new THREE.Matrix4().makeTranslation(0, -0.36, 0);
+  private offThigh = new THREE.Matrix4().makeTranslation(0, -0.16, 0);
+  private offSock = new THREE.Matrix4().makeTranslation(0, -0.49, 0);
+  private offBoot = new THREE.Matrix4().makeTranslation(0, -0.71, 0.06);
+
+  private tmpMat = new THREE.Matrix4();
+  private tmpObj = new THREE.Object3D();
+  private tmpColor = new THREE.Color();
+
+  constructor(sim: MatchSimulation, shadowTex: THREE.CanvasTexture) {
+    const lambertWhite = new THREE.MeshLambertMaterial({ color: 0xffffff });
+
+    // Contact shadows (1 draw call for all 22 players)
+    const contactGeo = new THREE.PlaneGeometry(1.45, 1.45);
+    contactGeo.rotateX(-Math.PI / 2);
+    const contactMat = new THREE.MeshBasicMaterial({
       map: shadowTex,
       transparent: true,
       depthWrite: false,
     });
-  }
-  return sharedShadowMat;
-}
+    this.contactShadows = new THREE.InstancedMesh(contactGeo, contactMat, PLAYER_COUNT);
+    this.contactShadows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.contactShadows.frustumCulled = false;
 
-/**
- * Articulated semi-realistic stylised 3D footballer rig with club jersey,
- * shorts, socks, boots, skin/hair variety, crisp ground ring, and
- * procedural run/kick/slide/dive/celebrate animations.
- */
-export class PlayerMesh {
-  group = new THREE.Group();
-  private bodyPivot = new THREE.Group();
-  private headGroup = new THREE.Group();
-  private torsoMesh: THREE.Mesh;
-  private shortsMesh: THREE.Mesh;
-  private leftSleeveMesh: THREE.Mesh;
-  private rightSleeveMesh: THREE.Mesh;
-  private leftSockMesh: THREE.Mesh;
-  private rightSockMesh: THREE.Mesh;
-  private leftArm = new THREE.Group();
-  private rightArm = new THREE.Group();
-  private leftLeg = new THREE.Group();
-  private rightLeg = new THREE.Group();
-  private ringMesh: THREE.Mesh;
-  private ringMat: THREE.MeshBasicMaterial;
-  private shirtMat: THREE.MeshLambertMaterial;
-
-  private lastRingColor = '';
-  private ringVisible = false;
-
-  readonly playerId: string;
-  private isGk: boolean;
-
-  constructor(
-    player: PlayerState,
-    kit: KitColors,
-    shadowTex: THREE.CanvasTexture,
-  ) {
-    this.playerId = player.id;
-    this.isGk = player.role === 'GK';
-
-    const geos = getSharedGeos();
-    const primaryColor = this.isGk ? kit.gkPrimary : kit.primary;
-    const jerseyTex = createJerseyTexture(kit, player.number, this.isGk);
-
-    this.shirtMat = new THREE.MeshLambertMaterial({ map: jerseyTex });
-    const sleeveMat = getLambert(primaryColor);
-    const shortsMat = getLambert(this.isGk ? kit.gkSecondary : kit.shorts);
-    const sockMat = getLambert(this.isGk ? kit.gkPrimary : kit.socks);
-    const skinMat = getLambert(player.skinTone);
-    const hairMat = getLambert(player.hairColor);
-    const bootMat = getLambert(player.side === 'home' ? '#0f172a' : '#f8fafc');
-
-    // Contact shadow plane directly under player (shared geometry + material)
-    const shadowPlane = new THREE.Mesh(geos.shadowPlane, getSharedShadowMat(shadowTex));
-    shadowPlane.rotation.x = -Math.PI / 2;
-    shadowPlane.position.y = 0.025;
-    this.group.add(shadowPlane);
-
-    // Selection / possession indicator ring (hidden when inactive to skip draw call)
-    this.ringMat = new THREE.MeshBasicMaterial({
-      color: '#fbbf24',
+    // Directional afternoon sun shadows (1 draw call, replaces expensive real-time shadow pass!)
+    const sunGeo = new THREE.PlaneGeometry(1.15, 2.25);
+    sunGeo.rotateX(-Math.PI / 2);
+    sunGeo.rotateY(Math.atan2(-0.46, -0.52));
+    const sunMat = new THREE.MeshBasicMaterial({
+      map: shadowTex,
       transparent: true,
-      opacity: 0.9,
-      side: THREE.DoubleSide,
+      opacity: 0.42,
       depthWrite: false,
     });
-    this.ringMesh = new THREE.Mesh(geos.ring, this.ringMat);
-    this.ringMesh.rotation.x = -Math.PI / 2;
-    this.ringMesh.position.y = 0.04;
-    this.ringMesh.visible = false;
-    this.group.add(this.ringMesh);
+    this.sunShadows = new THREE.InstancedMesh(sunGeo, sunMat, PLAYER_COUNT);
+    this.sunShadows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.sunShadows.frustumCulled = false;
 
-    // Articulated body hierarchy (pivot near hips so dives/slides tilt cleanly)
-    this.bodyPivot.position.y = 0;
-    this.group.add(this.bodyPivot);
+    // Shared articulated body part InstancedMeshes
+    this.shortsInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.54, 0.30, 0.31), lambertWhite, PLAYER_COUNT);
+    this.headsInst = new THREE.InstancedMesh(new THREE.SphereGeometry(0.20, 10, 8), lambertWhite, PLAYER_COUNT);
+    this.hairsInst = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(0.212, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
+      lambertWhite,
+      PLAYER_COUNT,
+    );
+    this.sleevesInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.082, 0.074, 0.24, 6), lambertWhite, PLAYER_COUNT * 2);
+    this.forearmsInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.068, 0.058, 0.34, 6), lambertWhite, PLAYER_COUNT * 2);
+    this.thighsInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.105, 0.088, 0.34, 6), lambertWhite, PLAYER_COUNT * 2);
+    this.socksInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.085, 0.072, 0.36, 6), lambertWhite, PLAYER_COUNT * 2);
+    this.bootsInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.10, 0.26), lambertWhite, PLAYER_COUNT * 2);
 
-    // Main silhouette meshes cast shadows (3/player instead of 9 cuts shadow-pass draws by 67%)
-    this.torsoMesh = new THREE.Mesh(geos.torso, this.shirtMat);
-    this.torsoMesh.position.y = 1.24;
-    this.torsoMesh.castShadow = true;
-    this.bodyPivot.add(this.torsoMesh);
+    const dynamicInstanced = [
+      this.shortsInst,
+      this.headsInst,
+      this.hairsInst,
+      this.sleevesInst,
+      this.forearmsInst,
+      this.thighsInst,
+      this.socksInst,
+      this.bootsInst,
+    ];
+    for (const im of dynamicInstanced) {
+      im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      im.frustumCulled = false;
+      this.group.add(im);
+    }
+    this.shortsInst.castShadow = true;
+    this.headsInst.castShadow = true;
 
-    this.shortsMesh = new THREE.Mesh(geos.shorts, shortsMat);
-    this.shortsMesh.position.y = 0.84;
-    this.shortsMesh.castShadow = true;
-    this.bodyPivot.add(this.shortsMesh);
+    this.group.add(this.sunShadows, this.contactShadows);
 
-    // Head + stylised hair cap
-    this.headGroup.position.set(0, 1.72, 0);
-    const head = new THREE.Mesh(geos.head, skinMat);
-    head.castShadow = true;
-    this.headGroup.add(head);
+    // Lightweight pivots + textured jersey torso + optional selection ring per player
+    const torsoGeo = new THREE.BoxGeometry(0.56, 0.62, 0.32);
+    const ringGeo = new THREE.RingGeometry(0.68, 0.90, 24);
+    ringGeo.rotateX(-Math.PI / 2);
 
-    const hair = new THREE.Mesh(geos.hair, hairMat);
-    hair.position.set(0, 0.03, -0.02);
-    this.headGroup.add(hair);
-    this.bodyPivot.add(this.headGroup);
+    for (let i = 0; i < sim.players.length; i++) {
+      const p = sim.players[i];
+      const isGk = p.role === 'GK';
+      const kit = p.side === 'home' ? sim.homeClub.kits : sim.awayActiveKit;
 
-    // Arms
-    this.leftSleeveMesh = this.buildArm(this.leftArm, -0.37, geos, sleeveMat, skinMat);
-    this.rightSleeveMesh = this.buildArm(this.rightArm, 0.37, geos, sleeveMat, skinMat);
+      const root = new THREE.Object3D();
+      const bodyPivot = new THREE.Object3D();
+      const leftArm = new THREE.Object3D();
+      const rightArm = new THREE.Object3D();
+      const leftLeg = new THREE.Object3D();
+      const rightLeg = new THREE.Object3D();
 
-    // Legs with socks & boots
-    this.leftSockMesh = this.buildLeg(this.leftLeg, -0.15, geos, skinMat, sockMat, bootMat);
-    this.rightSockMesh = this.buildLeg(this.rightLeg, 0.15, geos, skinMat, sockMat, bootMat);
-  }
+      leftArm.position.set(-0.37, 1.48, 0);
+      rightArm.position.set(0.37, 1.48, 0);
+      leftLeg.position.set(-0.15, 0.78, 0);
+      rightLeg.position.set(0.15, 0.78, 0);
 
-  private buildArm(
-    pivot: THREE.Group,
-    xOffset: number,
-    geos: ReturnType<typeof getSharedGeos>,
-    sleeveMat: THREE.Material,
-    skinMat: THREE.Material,
-  ): THREE.Mesh {
-    pivot.position.set(xOffset, 1.48, 0);
-    const sleeve = new THREE.Mesh(geos.sleeve, sleeveMat);
-    sleeve.position.y = -0.1;
-    pivot.add(sleeve);
+      const shirtMat = new THREE.MeshLambertMaterial({
+        map: createJerseyTexture(kit, p.number, isGk),
+      });
+      const torsoMesh = new THREE.Mesh(torsoGeo, shirtMat);
+      torsoMesh.position.y = 1.24;
+      bodyPivot.add(torsoMesh, leftArm, rightArm, leftLeg, rightLeg);
 
-    const forearm = new THREE.Mesh(geos.forearm, skinMat);
-    forearm.position.y = -0.36;
-    pivot.add(forearm);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: '#fbbf24',
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+      ringMesh.position.y = 0.04;
+      ringMesh.visible = false;
 
-    this.bodyPivot.add(pivot);
-    return sleeve;
-  }
+      root.add(bodyPivot, ringMesh);
+      this.group.add(root);
 
-  private buildLeg(
-    pivot: THREE.Group,
-    xOffset: number,
-    geos: ReturnType<typeof getSharedGeos>,
-    skinMat: THREE.Material,
-    sockMat: THREE.Material,
-    bootMat: THREE.Material,
-  ): THREE.Mesh {
-    pivot.position.set(xOffset, 0.78, 0);
-    const thigh = new THREE.Mesh(geos.thigh, skinMat);
-    thigh.position.y = -0.16;
-    pivot.add(thigh);
-
-    const sock = new THREE.Mesh(geos.sock, sockMat);
-    sock.position.y = -0.49;
-    pivot.add(sock);
-
-    const boot = new THREE.Mesh(geos.boot, bootMat);
-    boot.position.set(0, -0.71, 0.06);
-    pivot.add(boot);
-
-    this.bodyPivot.add(pivot);
-    return sock;
-  }
-
-  updateKit(player: PlayerState, kit: KitColors): void {
-    const primary = this.isGk ? kit.gkPrimary : kit.primary;
-    this.shirtMat.map = createJerseyTexture(kit, player.number, this.isGk);
-    this.shirtMat.needsUpdate = true;
-
-    const sleeveMat = getLambert(primary);
-    this.leftSleeveMesh.material = sleeveMat;
-    this.rightSleeveMesh.material = sleeveMat;
-
-    this.shortsMesh.material = getLambert(this.isGk ? kit.gkSecondary : kit.shorts);
-
-    const sockMat = getLambert(this.isGk ? kit.gkPrimary : kit.socks);
-    this.leftSockMesh.material = sockMat;
-    this.rightSockMesh.material = sockMat;
-  }
-
-  updateFromState(
-    player: PlayerState,
-    ringColor: string | null,
-    ringOpacity: number,
-    pulsePhase: number,
-  ): void {
-    this.group.position.set(player.pos.x, 0, player.pos.z);
-    this.group.rotation.y = player.facing;
-
-    // Selection/carrier ring — toggle visibility to skip GPU draw when hidden
-    if (ringColor && ringOpacity > 0.01) {
-      if (!this.ringVisible) {
-        this.ringMesh.visible = true;
-        this.ringVisible = true;
-      }
-      if (ringColor !== this.lastRingColor) {
-        this.ringMat.color.set(ringColor);
-        this.lastRingColor = ringColor;
-      }
-      this.ringMat.opacity = ringOpacity;
-      const sc = 1.0 + Math.sin(pulsePhase * 6) * 0.07;
-      this.ringMesh.scale.set(sc, sc, 1);
-    } else if (this.ringVisible) {
-      this.ringMesh.visible = false;
-      this.ringVisible = false;
+      this.rigs.push({
+        id: p.id,
+        root,
+        bodyPivot,
+        leftArm,
+        rightArm,
+        leftLeg,
+        rightLeg,
+        torsoMesh,
+        shirtMat,
+        ringMesh,
+        ringMat,
+        ringVisible: false,
+        lastRingColor: '',
+        isGk,
+      });
     }
 
-    const speed = Math.hypot(player.vel.x, player.vel.z);
-    const t = player.animTime;
+    this.updateKits(sim);
+  }
 
-    // Reset body pivot transform
-    this.bodyPivot.position.set(0, 0, 0);
-    this.bodyPivot.rotation.set(0, 0, 0);
-    this.leftArm.rotation.set(0, 0, 0.14);
-    this.rightArm.rotation.set(0, 0, -0.14);
-    this.leftLeg.rotation.set(0, 0, 0);
-    this.rightLeg.rotation.set(0, 0, 0);
+  setSunShadowsVisible(visible: boolean): void {
+    this.sunShadows.visible = visible;
+  }
 
-    switch (player.animState) {
-      case 'run': {
-        const freq = 8.5 + speed * 0.7;
-        const swing = Math.min(0.85, 0.22 + speed * 0.075);
-        const s = Math.sin(t * freq);
-        this.leftLeg.rotation.x = s * swing;
-        this.rightLeg.rotation.x = -s * swing;
-        this.leftArm.rotation.x = -s * swing * 0.72;
-        this.rightArm.rotation.x = s * swing * 0.72;
-        this.bodyPivot.rotation.x = 0.08 + speed * 0.012;
-        this.bodyPivot.position.y = Math.abs(Math.sin(t * freq)) * 0.075;
-        break;
+  setCastShadows(enabled: boolean): void {
+    this.shortsInst.castShadow = enabled;
+    this.headsInst.castShadow = enabled;
+    for (const rig of this.rigs) {
+      rig.torsoMesh.castShadow = enabled;
+    }
+  }
+
+  updateKits(sim: MatchSimulation): void {
+    for (let i = 0; i < sim.players.length && i < this.rigs.length; i++) {
+      const p = sim.players[i];
+      const rig = this.rigs[i];
+      const kit = p.side === 'home' ? sim.homeClub.kits : sim.awayActiveKit;
+      const isGk = rig.isGk;
+
+      rig.shirtMat.map = createJerseyTexture(kit, p.number, isGk);
+      rig.shirtMat.needsUpdate = true;
+
+      this.tmpColor.set(isGk ? kit.gkSecondary : kit.shorts);
+      this.shortsInst.setColorAt(i, this.tmpColor);
+
+      this.tmpColor.set(p.skinTone);
+      this.headsInst.setColorAt(i, this.tmpColor);
+      this.forearmsInst.setColorAt(i * 2, this.tmpColor);
+      this.forearmsInst.setColorAt(i * 2 + 1, this.tmpColor);
+      this.thighsInst.setColorAt(i * 2, this.tmpColor);
+      this.thighsInst.setColorAt(i * 2 + 1, this.tmpColor);
+
+      this.tmpColor.set(p.hairColor);
+      this.hairsInst.setColorAt(i, this.tmpColor);
+
+      this.tmpColor.set(isGk ? kit.gkPrimary : kit.primary);
+      this.sleevesInst.setColorAt(i * 2, this.tmpColor);
+      this.sleevesInst.setColorAt(i * 2 + 1, this.tmpColor);
+
+      this.tmpColor.set(isGk ? kit.gkPrimary : kit.socks);
+      this.socksInst.setColorAt(i * 2, this.tmpColor);
+      this.socksInst.setColorAt(i * 2 + 1, this.tmpColor);
+
+      this.tmpColor.set(p.side === 'home' ? '#0f172a' : '#f8fafc');
+      this.bootsInst.setColorAt(i * 2, this.tmpColor);
+      this.bootsInst.setColorAt(i * 2 + 1, this.tmpColor);
+    }
+
+    const colorMeshes = [
+      this.shortsInst,
+      this.headsInst,
+      this.hairsInst,
+      this.sleevesInst,
+      this.forearmsInst,
+      this.thighsInst,
+      this.socksInst,
+      this.bootsInst,
+    ];
+    for (const im of colorMeshes) {
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+    }
+  }
+
+  update(
+    sim: MatchSimulation,
+    preview: DrawPreview | null,
+    localSide: TeamSide,
+    elapsed: number,
+  ): void {
+    const ownerId = sim.ball.ownerId;
+    const intendedId = sim.ball.passInProgress ? sim.ball.intendedReceiverId : null;
+    const useSunBlob = this.sunShadows.visible;
+
+    for (let i = 0; i < sim.players.length && i < this.rigs.length; i++) {
+      const p = sim.players[i];
+      const rig = this.rigs[i];
+
+      rig.root.position.set(p.pos.x, 0, p.pos.z);
+      rig.root.rotation.y = p.facing;
+
+      // Selection ring
+      let ringColor: string | null = null;
+      let ringOpacity = 0;
+      if (ownerId === p.id) {
+        ringColor = p.side === localSide ? '#fbbf24' : '#f43f5e';
+        ringOpacity = 0.92;
+      } else if (preview?.targetPlayerId === p.id) {
+        ringColor = preview.isOffsideWarning ? '#ef4444' : '#4ade80';
+        ringOpacity = 0.9;
+      } else if (preview?.actorId === p.id && p.side === localSide) {
+        ringColor = '#38bdf8';
+        ringOpacity = 0.85;
+      } else if (intendedId === p.id && p.side === localSide) {
+        ringColor = '#22d3ee';
+        ringOpacity = 0.78;
+      } else if (p.side === localSide && p.manualOrder && sim.clock < p.manualOrder.expiresAt) {
+        ringColor = p.manualOrder.type === 'press' ? '#f43f5e' : '#4ade80';
+        ringOpacity = 0.55;
       }
-      case 'kick': {
-        const p = Math.min(1, t / 0.28);
-        const kickAng = Math.sin(p * Math.PI) * 1.15;
-        this.rightLeg.rotation.x = -kickAng + 0.25;
-        this.leftLeg.rotation.x = 0.22;
-        this.leftArm.rotation.x = -0.65 * Math.sin(p * Math.PI);
-        this.rightArm.rotation.x = 0.45 * Math.sin(p * Math.PI);
-        this.bodyPivot.rotation.x = -0.12 * Math.sin(p * Math.PI);
-        break;
+
+      if (ringColor && ringOpacity > 0.01) {
+        if (!rig.ringVisible) {
+          rig.ringMesh.visible = true;
+          rig.ringVisible = true;
+        }
+        if (ringColor !== rig.lastRingColor) {
+          rig.ringMat.color.set(ringColor);
+          rig.lastRingColor = ringColor;
+        }
+        rig.ringMat.opacity = ringOpacity;
+        rig.ringMesh.scale.setScalar(1.0 + Math.sin(elapsed * 6) * 0.07);
+      } else if (rig.ringVisible) {
+        rig.ringMesh.visible = false;
+        rig.ringVisible = false;
       }
-      case 'slide': {
-        this.bodyPivot.position.y = -0.58;
-        this.bodyPivot.rotation.x = -1.18;
-        this.rightLeg.rotation.x = -0.25;
-        this.leftLeg.rotation.x = 0.45;
-        this.leftArm.rotation.z = 0.9;
-        this.rightArm.rotation.z = -0.9;
-        break;
+
+      // Procedural limb animation
+      const speed = Math.hypot(p.vel.x, p.vel.z);
+      const t = p.animTime;
+      rig.bodyPivot.position.set(0, 0, 0);
+      rig.bodyPivot.rotation.set(0, 0, 0);
+      rig.leftArm.rotation.set(0, 0, 0.14);
+      rig.rightArm.rotation.set(0, 0, -0.14);
+      rig.leftLeg.rotation.set(0, 0, 0);
+      rig.rightLeg.rotation.set(0, 0, 0);
+
+      switch (p.animState) {
+        case 'run': {
+          const freq = 8.5 + speed * 0.7;
+          const swing = Math.min(0.85, 0.22 + speed * 0.075);
+          const s = Math.sin(t * freq);
+          rig.leftLeg.rotation.x = s * swing;
+          rig.rightLeg.rotation.x = -s * swing;
+          rig.leftArm.rotation.x = -s * swing * 0.72;
+          rig.rightArm.rotation.x = s * swing * 0.72;
+          rig.bodyPivot.rotation.x = 0.08 + speed * 0.012;
+          rig.bodyPivot.position.y = Math.abs(Math.sin(t * freq)) * 0.075;
+          break;
+        }
+        case 'kick': {
+          const pr = Math.min(1, t / 0.28);
+          const kickAng = Math.sin(pr * Math.PI) * 1.15;
+          rig.rightLeg.rotation.x = -kickAng + 0.25;
+          rig.leftLeg.rotation.x = 0.22;
+          rig.leftArm.rotation.x = -0.65 * Math.sin(pr * Math.PI);
+          rig.rightArm.rotation.x = 0.45 * Math.sin(pr * Math.PI);
+          rig.bodyPivot.rotation.x = -0.12 * Math.sin(pr * Math.PI);
+          break;
+        }
+        case 'slide': {
+          rig.bodyPivot.position.y = -0.58;
+          rig.bodyPivot.rotation.x = -1.18;
+          rig.rightLeg.rotation.x = -0.25;
+          rig.leftLeg.rotation.x = 0.45;
+          rig.leftArm.rotation.z = 0.9;
+          rig.rightArm.rotation.z = -0.9;
+          break;
+        }
+        case 'dive': {
+          const sign = p.diveDir.z >= 0 ? 1 : -1;
+          rig.bodyPivot.position.y = 0.42 + Math.sin(Math.min(1, t / 0.44) * Math.PI) * 0.55;
+          rig.bodyPivot.rotation.z = sign * 1.38;
+          rig.leftArm.rotation.z = 2.6;
+          rig.rightArm.rotation.z = -2.6;
+          rig.leftLeg.rotation.z = -0.25;
+          rig.rightLeg.rotation.z = 0.25;
+          break;
+        }
+        case 'celebrate': {
+          const s = Math.sin(t * 11);
+          rig.leftLeg.rotation.x = s * 0.65;
+          rig.rightLeg.rotation.x = -s * 0.65;
+          rig.leftArm.rotation.z = 1.45;
+          rig.rightArm.rotation.z = -1.45;
+          rig.bodyPivot.position.y = Math.abs(Math.sin(t * 9)) * 0.14;
+          break;
+        }
+        default: {
+          const b = Math.sin(t * 2.4) * 0.02;
+          rig.bodyPivot.position.y = b;
+          rig.leftArm.rotation.z = 0.16 + b;
+          rig.rightArm.rotation.z = -0.16 - b;
+          break;
+        }
       }
-      case 'dive': {
-        const sign = player.diveDir.z >= 0 ? 1 : -1;
-        this.bodyPivot.position.y = 0.42 + Math.sin(Math.min(1, t / 0.44) * Math.PI) * 0.55;
-        this.bodyPivot.rotation.z = sign * 1.38;
-        this.leftArm.rotation.z = 2.6;
-        this.rightArm.rotation.z = -2.6;
-        this.leftLeg.rotation.z = -0.25;
-        this.rightLeg.rotation.z = 0.25;
-        break;
+
+      // Compute world matrices for this rig's lightweight pivots once
+      rig.root.updateMatrixWorld(true);
+
+      const bw = rig.bodyPivot.matrixWorld;
+      this.tmpMat.multiplyMatrices(bw, this.offShorts);
+      this.shortsInst.setMatrixAt(i, this.tmpMat);
+
+      this.tmpMat.multiplyMatrices(bw, this.offHead);
+      this.headsInst.setMatrixAt(i, this.tmpMat);
+
+      this.tmpMat.multiplyMatrices(bw, this.offHair);
+      this.hairsInst.setMatrixAt(i, this.tmpMat);
+
+      // Left / Right arm segments
+      const la = rig.leftArm.matrixWorld;
+      const ra = rig.rightArm.matrixWorld;
+      this.tmpMat.multiplyMatrices(la, this.offSleeve);
+      this.sleevesInst.setMatrixAt(i * 2, this.tmpMat);
+      this.tmpMat.multiplyMatrices(ra, this.offSleeve);
+      this.sleevesInst.setMatrixAt(i * 2 + 1, this.tmpMat);
+
+      this.tmpMat.multiplyMatrices(la, this.offForearm);
+      this.forearmsInst.setMatrixAt(i * 2, this.tmpMat);
+      this.tmpMat.multiplyMatrices(ra, this.offForearm);
+      this.forearmsInst.setMatrixAt(i * 2 + 1, this.tmpMat);
+
+      // Left / Right leg segments
+      const ll = rig.leftLeg.matrixWorld;
+      const rl = rig.rightLeg.matrixWorld;
+      this.tmpMat.multiplyMatrices(ll, this.offThigh);
+      this.thighsInst.setMatrixAt(i * 2, this.tmpMat);
+      this.tmpMat.multiplyMatrices(rl, this.offThigh);
+      this.thighsInst.setMatrixAt(i * 2 + 1, this.tmpMat);
+
+      this.tmpMat.multiplyMatrices(ll, this.offSock);
+      this.socksInst.setMatrixAt(i * 2, this.tmpMat);
+      this.tmpMat.multiplyMatrices(rl, this.offSock);
+      this.socksInst.setMatrixAt(i * 2 + 1, this.tmpMat);
+
+      this.tmpMat.multiplyMatrices(ll, this.offBoot);
+      this.bootsInst.setMatrixAt(i * 2, this.tmpMat);
+      this.tmpMat.multiplyMatrices(rl, this.offBoot);
+      this.bootsInst.setMatrixAt(i * 2 + 1, this.tmpMat);
+
+      // Contact shadow blob directly under player
+      this.tmpObj.position.set(p.pos.x, 0.025, p.pos.z);
+      this.tmpObj.rotation.set(0, 0, 0);
+      this.tmpObj.scale.setScalar(1);
+      this.tmpObj.updateMatrix();
+      this.contactShadows.setMatrixAt(i, this.tmpObj.matrix);
+
+      // Elongated afternoon sun shadow blob (only updated when real-time shadows are off)
+      if (useSunBlob) {
+        this.tmpObj.position.set(p.pos.x - 0.56, 0.02, p.pos.z - 0.64);
+        this.tmpObj.updateMatrix();
+        this.sunShadows.setMatrixAt(i, this.tmpObj.matrix);
       }
-      case 'celebrate': {
-        const s = Math.sin(t * 11);
-        this.leftLeg.rotation.x = s * 0.65;
-        this.rightLeg.rotation.x = -s * 0.65;
-        this.leftArm.rotation.z = 1.45;
-        this.rightArm.rotation.z = -1.45;
-        this.bodyPivot.position.y = Math.abs(Math.sin(t * 9)) * 0.14;
-        break;
-      }
-      default: {
-        // Gentle idle breathing
-        const b = Math.sin(t * 2.4) * 0.02;
-        this.bodyPivot.position.y = b;
-        this.leftArm.rotation.z = 0.16 + b;
-        this.rightArm.rotation.z = -0.16 - b;
-        break;
-      }
+    }
+
+    this.shortsInst.instanceMatrix.needsUpdate = true;
+    this.headsInst.instanceMatrix.needsUpdate = true;
+    this.hairsInst.instanceMatrix.needsUpdate = true;
+    this.sleevesInst.instanceMatrix.needsUpdate = true;
+    this.forearmsInst.instanceMatrix.needsUpdate = true;
+    this.thighsInst.instanceMatrix.needsUpdate = true;
+    this.socksInst.instanceMatrix.needsUpdate = true;
+    this.bootsInst.instanceMatrix.needsUpdate = true;
+    this.contactShadows.instanceMatrix.needsUpdate = true;
+    if (useSunBlob) {
+      this.sunShadows.instanceMatrix.needsUpdate = true;
     }
   }
 }
