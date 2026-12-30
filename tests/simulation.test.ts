@@ -188,8 +188,10 @@ describe('Goal detection, post collision & offside rules', () => {
   });
 });
 
-describe('Input resolver (Score!-style freehand drawing)', () => {
-  it('classifies pass to teammate, curved shot past goal, off-ball run, and defensive press', () => {
+describe('Input resolver (click-first + Ctrl/Shift modifiers & defence)', () => {
+  const NO_MODS = { ctrl: false, shift: false };
+
+  it('classifies pass, curved shot, off-ball run, and Ctrl press', () => {
     const sim = new MatchSimulation(BASE_CONFIG);
     sim.startMatch();
     sim.phase = 'PLAYING';
@@ -204,7 +206,7 @@ describe('Input resolver (Score!-style freehand drawing)', () => {
     sim.ball.ownerId = carrier.id;
     sim.ball.pos = { x: 26.5, y: BALL_RADIUS, z: 0 };
 
-    // 1. Pass to teammate
+    // 1. Default straight pass to teammate
     const passPreview = resolveDrawnStroke(
       sim,
       [
@@ -212,14 +214,16 @@ describe('Input resolver (Score!-style freehand drawing)', () => {
         { x: 31, z: 6 },
         { x: 36, z: 8 },
       ],
-      'auto',
-      false,
+      'straight',
+      NO_MODS,
     );
     expect(passPreview).not.toBeNull();
     expect(['PASS', 'THROUGH_BALL']).toContain(passPreview!.type);
+    expect(passPreview!.kickKind).toBe('ground');
+    expect(passPreview!.curveOffset).toBe(0);
     expect(passPreview!.targetPlayerId).toBe(mate.id);
 
-    // 2. Curved shot crossing opponent goal line (+X)
+    // 2. Curved shot crossing opponent goal line (+X) with Ctrl
     const shotPreview = resolveDrawnStroke(
       sim,
       [
@@ -227,15 +231,16 @@ describe('Input resolver (Score!-style freehand drawing)', () => {
         { x: 40, z: -6 },
         { x: 56, z: -2.2 },
       ],
-      'auto',
-      false,
+      'straight',
+      { ctrl: true, shift: false },
     );
     expect(shotPreview).not.toBeNull();
     expect(shotPreview!.type).toBe('SHOT');
     expect(shotPreview!.goalTarget).toBeDefined();
+    expect(Math.abs(shotPreview!.curveOffset)).toBeGreaterThan(1.0);
     expect(shotPreview!.goalTarget!.y).toBeGreaterThan(0.3);
 
-    // 3. Off-ball run drawn from winger away from the ball
+    // 3. Off-ball run drawn deliberately starting on winger away from the ball
     const runPreview = resolveDrawnStroke(
       sim,
       [
@@ -243,14 +248,14 @@ describe('Input resolver (Score!-style freehand drawing)', () => {
         { x: 38, z: 21 },
         { x: 44, z: 16 },
       ],
-      'auto',
-      false,
+      'straight',
+      NO_MODS,
     );
     expect(runPreview).not.toBeNull();
     expect(runPreview!.type).toBe('OFF_BALL_RUN');
     expect(runPreview!.targetPlayerId).toBe(winger.id);
 
-    // 4. Defensive press when away owns the ball
+    // 4. Defensive press when holding Ctrl
     const awayCarrier = sim.players.find((p) => p.id === 'away-8')!;
     awayCarrier.pos = { x: 0, z: 0 };
     sim.ball.ownerId = awayCarrier.id;
@@ -260,16 +265,287 @@ describe('Input resolver (Score!-style freehand drawing)', () => {
 
     const pressPreview = resolveDrawnStroke(
       sim,
-      [
-        { x: -4, z: 1 },
-        { x: -2, z: 0.5 },
-        { x: 0, z: 0 },
-      ],
-      'auto',
-      false,
+      [{ x: 0, z: 0 }],
+      'straight',
+      { ctrl: true, shift: false },
     );
     expect(pressPreview).not.toBeNull();
-    expect(['DEFEND_PRESS', 'DEFEND_SLIDE']).toContain(pressPreview!.type);
+    expect(pressPreview!.type).toBe('DEFEND_PRESS');
+    expect(pressPreview!.targetPlayerId).toBe(awayCarrier.id);
+  });
+
+  it('defaults single clicks to straight floor passes (no auto-dribble or auto-loft)', () => {
+    const sim = new MatchSimulation(BASE_CONFIG);
+    sim.startMatch();
+    sim.phase = 'PLAYING';
+    sim.setPiece = null;
+
+    const carrier = sim.players.find((p) => p.id === 'home-9')!;
+    carrier.pos = { x: -10, z: 0 };
+    sim.ball.ownerId = carrier.id;
+    sim.ball.pos = { x: -9.5, y: BALL_RADIUS, z: 0 };
+
+    // Push teammates away so click hits open space
+    for (const p of sim.homePlayers) {
+      if (p.id !== carrier.id) p.pos = { x: -35, z: 25 };
+    }
+
+    // Short open-space click -> ground pass, NOT dribble
+    const shortPass = resolveDrawnStroke(sim, [{ x: 0, z: 0 }], 'straight', NO_MODS);
+    expect(shortPass).not.toBeNull();
+    expect(shortPass!.type).toBe('PASS');
+    expect(shortPass!.kickKind).toBe('ground');
+    expect(shortPass!.curveOffset).toBe(0);
+
+    // Long > 28m click -> still straight ground pass by default
+    const longPass = resolveDrawnStroke(sim, [{ x: 25, z: 4 }], 'straight', NO_MODS);
+    expect(longPass).not.toBeNull();
+    expect(longPass!.type).toBe('PASS');
+    expect(longPass!.kickKind).toBe('ground');
+    expect(longPass!.curveOffset).toBe(0);
+
+    // Ctrl + click -> curved ground pass (auto-curl)
+    const curvedClick = resolveDrawnStroke(sim, [{ x: 18, z: 6 }], 'straight', {
+      ctrl: true,
+      shift: false,
+    });
+    expect(curvedClick).not.toBeNull();
+    expect(curvedClick!.kickKind).toBe('ground');
+    expect(Math.abs(curvedClick!.curveOffset)).toBeGreaterThan(1.0);
+
+    // Ctrl + curved drag -> preserves drawn bend direction
+    const curvedDragPos = resolveDrawnStroke(
+      sim,
+      [
+        { x: -9.5, z: 0 },
+        { x: 5, z: 8 },
+        { x: 20, z: 0 },
+      ],
+      'straight',
+      { ctrl: true, shift: false },
+    );
+    const curvedDragNeg = resolveDrawnStroke(
+      sim,
+      [
+        { x: -9.5, z: 0 },
+        { x: 5, z: -8 },
+        { x: 20, z: 0 },
+      ],
+      'straight',
+      { ctrl: true, shift: false },
+    );
+    expect(curvedDragPos!.curveOffset * curvedDragNeg!.curveOffset).toBeLessThan(0);
+
+    // Shift + click -> straight lobbed pass
+    const lobPass = resolveDrawnStroke(sim, [{ x: 18, z: 4 }], 'straight', {
+      ctrl: false,
+      shift: true,
+    });
+    expect(lobPass).not.toBeNull();
+    expect(lobPass!.type).toBe('LOFT');
+    expect(lobPass!.kickKind).toBe('loft');
+    expect(lobPass!.curveOffset).toBe(0);
+
+    // Ctrl + Shift + click -> curved lobbed pass
+    const curvedLob = resolveDrawnStroke(sim, [{ x: 18, z: 4 }], 'straight', {
+      ctrl: true,
+      shift: true,
+    });
+    expect(curvedLob).not.toBeNull();
+    expect(curvedLob!.type).toBe('LOFT');
+    expect(curvedLob!.kickKind).toBe('loft');
+    expect(Math.abs(curvedLob!.curveOffset)).toBeGreaterThan(1.0);
+  });
+
+  it('handles low driven, curved, air, and curved air shots at both +X and -X goals', () => {
+    const sim = new MatchSimulation(BASE_CONFIG);
+    sim.startMatch();
+    sim.phase = 'PLAYING';
+    sim.setPiece = null;
+
+    const homeCarrier = sim.players.find((p) => p.id === 'home-8')!;
+    homeCarrier.pos = { x: 30, z: -4 };
+    sim.ball.ownerId = homeCarrier.id;
+    sim.ball.pos = { x: 30.5, y: BALL_RADIUS, z: -4 };
+    // Clear teammates out of box so tap-in guard doesn't trigger
+    for (const p of sim.homePlayers) {
+      if (p.id !== homeCarrier.id) p.pos = { x: 0, z: 20 };
+    }
+
+    // Default click on +X goal -> straight low driven shot
+    const lowShot = resolveDrawnStroke(sim, [{ x: HALF_LENGTH, z: 2.2 }], 'straight', NO_MODS);
+    expect(lowShot).not.toBeNull();
+    expect(lowShot!.type).toBe('SHOT');
+    expect(lowShot!.curveOffset).toBe(0);
+    expect(lowShot!.goalTarget!.y).toBeLessThan(0.5);
+
+    // Ctrl + click on +X goal -> curved low shot
+    const curvedShot = resolveDrawnStroke(
+      sim,
+      [{ x: HALF_LENGTH, z: 2.2 }],
+      'straight',
+      { ctrl: true, shift: false },
+    );
+    expect(curvedShot).not.toBeNull();
+    expect(curvedShot!.type).toBe('SHOT');
+    expect(Math.abs(curvedShot!.curveOffset)).toBeGreaterThan(1.0);
+    expect(curvedShot!.goalTarget!.y).toBeLessThan(0.7);
+
+    // Shift + click on +X goal -> straight air shot
+    const airShot = resolveDrawnStroke(
+      sim,
+      [{ x: HALF_LENGTH, z: 2.2 }],
+      'straight',
+      { ctrl: false, shift: true },
+    );
+    expect(airShot).not.toBeNull();
+    expect(airShot!.type).toBe('SHOT');
+    expect(airShot!.curveOffset).toBe(0);
+    expect(airShot!.goalTarget!.y).toBeGreaterThan(1.6);
+
+    // Ctrl + Shift + click on +X goal -> curved air shot
+    const curvedAirShot = resolveDrawnStroke(
+      sim,
+      [{ x: HALF_LENGTH, z: 2.2 }],
+      'straight',
+      { ctrl: true, shift: true },
+    );
+    expect(curvedAirShot).not.toBeNull();
+    expect(curvedAirShot!.type).toBe('SHOT');
+    expect(Math.abs(curvedAirShot!.curveOffset)).toBeGreaterThan(1.0);
+    expect(curvedAirShot!.goalTarget!.y).toBeGreaterThan(1.6);
+
+    // Second half (-X goal for home)
+    sim.attackDirHome = -1;
+    homeCarrier.pos = { x: -30, z: 4 };
+    sim.ball.pos = { x: -30.5, y: BALL_RADIUS, z: 4 };
+    const negLowShot = resolveDrawnStroke(sim, [{ x: -HALF_LENGTH, z: -2.0 }], 'straight', NO_MODS);
+    expect(negLowShot).not.toBeNull();
+    expect(negLowShot!.type).toBe('SHOT');
+    expect(negLowShot!.goalTarget!.x).toBe(-HALF_LENGTH);
+    expect(negLowShot!.goalTarget!.y).toBeLessThan(0.5);
+    expect(negLowShot!.curveOffset).toBe(0);
+  });
+
+  it('supports WASD ball-carrier movement at live speed and holds position when idle', () => {
+    const sim = new MatchSimulation(BASE_CONFIG);
+    sim.startMatch();
+    sim.phase = 'PLAYING';
+    sim.setPiece = null;
+
+    const carrier = sim.players.find((p) => p.id === 'home-8')!;
+    carrier.pos = { x: 0, z: 0 };
+    carrier.vel = { x: 0, z: 0 };
+    sim.ball.ownerId = carrier.id;
+    sim.ball.pos = { x: 0.6, y: BALL_RADIUS, z: 0 };
+    for (const p of sim.awayPlayers) p.pos = { x: 35, z: 25 };
+
+    // Idle WASD holds ball carrier in place across simulation ticks
+    const startX = carrier.pos.x;
+    sim.setMoveInput('home', { x: 0, z: 0 });
+    for (let i = 0; i < 30; i++) sim.step(FIXED_DT);
+    expect(Math.abs(carrier.pos.x - startX)).toBeLessThan(0.2);
+
+    // Pressing D (+X) accelerates carrier + keeps ball glued and ramps slow-mo to ~1.0x
+    sim.setMoveInput('home', { x: 1, z: 0 });
+    for (let i = 0; i < 20; i++) {
+      sim.getEffectiveTimeScale(FIXED_DT);
+      sim.step(FIXED_DT);
+    }
+    expect(carrier.pos.x).toBeGreaterThan(startX + 1.0);
+    expect(Math.hypot(sim.ball.pos.x - carrier.pos.x, sim.ball.pos.z - carrier.pos.z)).toBeLessThan(1.2);
+    expect(sim.getEffectiveTimeScale(FIXED_DT)).toBeGreaterThan(0.85);
+  });
+
+  it('supports defence click-to-control + WASD, release, Press, and Cover', () => {
+    const sim = new MatchSimulation(BASE_CONFIG);
+    sim.startMatch();
+    sim.phase = 'PLAYING';
+    sim.setPiece = null;
+
+    const awayCarrier = sim.players.find((p) => p.id === 'away-8')!;
+    awayCarrier.pos = { x: 10, z: 0 };
+    sim.ball.ownerId = awayCarrier.id;
+    sim.ball.pos = { x: 10, y: BALL_RADIUS, z: 0 };
+
+    const defA = sim.players.find((p) => p.id === 'home-4')!;
+    const defB = sim.players.find((p) => p.id === 'home-5')!;
+    defA.pos = { x: 4, z: 0 };
+    defB.pos = { x: 1, z: 3 };
+    for (const p of sim.homePlayers) {
+      if (p.id !== defA.id && p.id !== defB.id && p.role !== 'GK') {
+        p.pos = { x: -30, z: 20 };
+      }
+    }
+
+    // Empty turf click in AI Auto returns null
+    expect(resolveDrawnStroke(sim, [{ x: -10, z: -20 }], 'straight', NO_MODS)).toBeNull();
+
+    // Clicking own defender selects them
+    const selectPreview = resolveDrawnStroke(sim, [{ x: 4.5, z: 0.2 }], 'straight', NO_MODS);
+    expect(selectPreview).not.toBeNull();
+    expect(selectPreview!.type).toBe('DEFEND_SELECT');
+    expect(selectPreview!.targetPlayerId).toBe(defA.id);
+    sim.applyDrawAction(selectPreview!, 'home');
+    expect(sim.selectedDefenderHomeId).toBe(defA.id);
+
+    // WASD moves selected defender while AI leaves them under manual control
+    const defAStartZ = defA.pos.z;
+    sim.setMoveInput('home', { x: 0, z: -1 });
+    for (let i = 0; i < 20; i++) sim.step(FIXED_DT);
+    expect(defA.pos.z).toBeLessThan(defAStartZ - 0.8);
+
+    // Shift Cover highlights/targets an AI teammate (not the manually controlled defender)
+    const coverPreview = resolveDrawnStroke(
+      sim,
+      [{ x: -4, z: 2 }],
+      'straight',
+      { ctrl: false, shift: true },
+    );
+    expect(coverPreview).not.toBeNull();
+    expect(coverPreview!.type).toBe('DEFEND_MARK');
+
+    // Low-block AI holds goal-side contain distance while defB is the closest AI defender
+    sim.setMentalityForSide('home', 'low-block');
+    awayCarrier.pos = { x: 10, z: 0 };
+    awayCarrier.kickCooldown = 2.0;
+    sim.ball.ownerId = awayCarrier.id;
+    sim.ball.pos = { x: 10, y: BALL_RADIUS, z: 0 };
+    defA.pos = { x: 8, z: 0 };
+    defB.pos = { x: 4, z: 0 };
+    for (let i = 0; i < 8; i++) sim.step(FIXED_DT);
+    expect(sim.ball.ownerId).toBe(awayCarrier.id);
+    expect(defB.targetPos.x).toBeLessThan(awayCarrier.pos.x - 1.2);
+
+    // High-press closes right onto the ball carrier
+    sim.setMentalityForSide('home', 'high-press');
+    awayCarrier.pos = { x: 10, z: 0 };
+    awayCarrier.kickCooldown = 2.0;
+    sim.ball.ownerId = awayCarrier.id;
+    sim.ball.pos = { x: 10, y: BALL_RADIUS, z: 0 };
+    defA.pos = { x: 8, z: 0 };
+    defB.pos = { x: 4, z: 0 };
+    for (let i = 0; i < 8; i++) sim.step(FIXED_DT);
+    expect(Math.hypot(defB.targetPos.x - awayCarrier.pos.x, defB.targetPos.z - awayCarrier.pos.z)).toBeLessThan(1.0);
+
+    // Clicking the same defender again releases back to AI Auto
+    const releasePreview = resolveDrawnStroke(sim, [{ x: defA.pos.x, z: defA.pos.z }], 'straight', NO_MODS);
+    expect(releasePreview).not.toBeNull();
+    expect(releasePreview!.type).toBe('DEFEND_SELECT');
+    expect(releasePreview!.targetPlayerId).toBeUndefined();
+    sim.applyDrawAction(releasePreview!, 'home');
+    expect(sim.selectedDefenderHomeId).toBeNull();
+
+    // Winning possession auto-clears selected defender
+    sim.setSelectedDefender('home', defA.id);
+    expect(sim.selectedDefenderHomeId).toBe(defA.id);
+    sim.ball.ownerId = null;
+    sim.ball.pos = { x: defB.pos.x + 0.1, y: BALL_RADIUS, z: defB.pos.z };
+    sim.ball.vel = { x: 0, y: 0, z: 0 };
+    defB.kickCooldown = 0;
+    defB.stunTimer = 0;
+    sim.step(FIXED_DT);
+    expect(sim.selectedDefenderHomeId).toBeNull();
   });
 });
 
@@ -309,8 +585,8 @@ describe('Full 5-minute headless 11v11 simulation stress test', () => {
               { x: b.x, z: b.z },
               { x: oppGoalX + 3.5 * atk, z: (tick % 2 === 0 ? 1.8 : -1.8) },
             ],
-            'auto',
-            false,
+            'straight',
+            { ctrl: false, shift: false },
           );
           if (preview) sim.applyDrawAction(preview);
         } else {
@@ -325,8 +601,8 @@ describe('Full 5-minute headless 11v11 simulation stress test', () => {
                 { x: b.x, z: b.z },
                 { x: targetMate.pos.x + 2 * atk, z: targetMate.pos.z },
               ],
-              'auto',
-              false,
+              'straight',
+              { ctrl: false, shift: false },
             );
             if (preview) sim.applyDrawAction(preview);
           }
@@ -390,6 +666,7 @@ describe('Online 1v1 P2P multiplayer protocol & symmetric PvP engine', () => {
     host.ball.ownerId = null;
     host.ball.pos = { x: 10, y: 1.5, z: 4 };
     host.players[8].pos = { x: 10, z: 3 };
+    host.setSelectedDefender('away', 'away-4');
 
     const snap1 = encodeSnapshot(host, 1, 1, [{ type: 'KICK', side: 'home', power: 0.7 }]);
 
@@ -403,6 +680,7 @@ describe('Online 1v1 P2P multiplayer protocol & symmetric PvP engine', () => {
     expect(guest.homeScore).toBe(2);
     expect(guest.awayScore).toBe(1);
     expect(guest.clock).toBeCloseTo(42.5, 1);
+    expect(guest.selectedDefenderAwayId).toBe('away-4');
     expect(interp.drainEvents().length).toBe(1);
 
     interp.push(guest, snap2, 1040);
@@ -440,8 +718,8 @@ describe('Online 1v1 P2P multiplayer protocol & symmetric PvP engine', () => {
         { x: -30, z: -5 },
         { x: -34, z: -8 },
       ],
-      'auto',
-      false,
+      'straight',
+      { ctrl: false, shift: false },
       'away',
     );
     expect(awayPass).not.toBeNull();
@@ -455,8 +733,8 @@ describe('Online 1v1 P2P multiplayer protocol & symmetric PvP engine', () => {
         { x: -38, z: 5 },
         { x: -56, z: 2.0 },
       ],
-      'auto',
-      false,
+      'straight',
+      { ctrl: false, shift: false },
       'away',
     );
     expect(awayShot).not.toBeNull();
@@ -486,8 +764,8 @@ describe('Online 1v1 P2P multiplayer protocol & symmetric PvP engine', () => {
         { x: sim.ball.pos.x, z: 0 },
         { x: HALF_LENGTH + 3, z: -2.4 },
       ],
-      'auto',
-      false,
+      'straight',
+      { ctrl: false, shift: false },
       'home',
     );
     expect(shotPreview?.type).toBe('SHOOTOUT_SHOT');
@@ -501,8 +779,8 @@ describe('Online 1v1 P2P multiplayer protocol & symmetric PvP engine', () => {
         { x: HALF_LENGTH - 0.55, z: 0 },
         { x: HALF_LENGTH - 0.55, z: -2.0 },
       ],
-      'auto',
-      false,
+      'straight',
+      { ctrl: false, shift: false },
       'away',
     );
     expect(divePreview?.type).toBe('SHOOTOUT_DIVE');

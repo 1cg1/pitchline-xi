@@ -257,8 +257,42 @@ export class PlayerBatchRenderer {
     elapsed: number,
   ): void {
     const ownerId = sim.ball.ownerId;
+    const owner = ownerId ? sim.getPlayerById(ownerId) : null;
     const intendedId = sim.ball.passInProgress ? sim.ball.intendedReceiverId : null;
     const useSunBlob = this.sunShadows.visible;
+
+    const isLocalDefending =
+      sim.phase === 'PLAYING' &&
+      ((owner !== null && owner.side !== localSide) ||
+        (owner === null && sim.ball.lastTouchSide !== localSide));
+    const localMentality = localSide === 'home' ? sim.mentality : sim.awayMentality;
+    const selectedDefId =
+      isLocalDefending
+        ? localSide === 'home'
+          ? sim.selectedDefenderHomeId
+          : sim.selectedDefenderAwayId
+        : null;
+    let primaryDefId: string | null = null;
+    let secondaryDefId: string | null = null;
+    if (isLocalDefending && (localMentality === 'high-press' || localMentality === 'low-block')) {
+      const bx = sim.ball.pos.x;
+      const bz = sim.ball.pos.z;
+      let d1 = Infinity;
+      let d2 = Infinity;
+      for (const cand of sim.players) {
+        if (cand.side !== localSide || cand.role === 'GK' || cand.id === selectedDefId) continue;
+        const d = Math.hypot(cand.pos.x - bx, cand.pos.z - bz);
+        if (d < d1) {
+          d2 = d1;
+          secondaryDefId = primaryDefId;
+          d1 = d;
+          primaryDefId = cand.id;
+        } else if (d < d2) {
+          d2 = d;
+          secondaryDefId = cand.id;
+        }
+      }
+    }
 
     for (let i = 0; i < sim.players.length && i < this.rigs.length; i++) {
       const p = sim.players[i];
@@ -273,6 +307,12 @@ export class PlayerBatchRenderer {
       if (ownerId === p.id) {
         ringColor = p.side === localSide ? '#fbbf24' : '#f43f5e';
         ringOpacity = 0.92;
+      } else if (isLocalDefending && p.id === selectedDefId) {
+        ringColor = '#22c55e';
+        ringOpacity = 0.95;
+      } else if (preview?.type === 'DEFEND_SELECT' && preview.actorId === p.id) {
+        ringColor = '#4ade80';
+        ringOpacity = 0.9;
       } else if (preview?.targetPlayerId === p.id) {
         ringColor = preview.isOffsideWarning ? '#ef4444' : '#4ade80';
         ringOpacity = 0.9;
@@ -283,8 +323,23 @@ export class PlayerBatchRenderer {
         ringColor = '#22d3ee';
         ringOpacity = 0.78;
       } else if (p.side === localSide && p.manualOrder && sim.clock < p.manualOrder.expiresAt) {
-        ringColor = p.manualOrder.type === 'press' ? '#f43f5e' : '#4ade80';
-        ringOpacity = 0.55;
+        ringColor =
+          p.manualOrder.type === 'press'
+            ? '#f43f5e'
+            : p.manualOrder.type === 'mark'
+              ? '#38bdf8'
+              : '#4ade80';
+        ringOpacity = p.manualOrder.type === 'press' ? 0.85 : 0.72;
+      } else if (isLocalDefending && localMentality === 'high-press' && p.id === primaryDefId) {
+        ringColor = '#f43f5e';
+        ringOpacity = 0.85;
+      } else if (
+        isLocalDefending &&
+        localMentality === 'low-block' &&
+        (p.id === primaryDefId || p.id === secondaryDefId)
+      ) {
+        ringColor = '#38bdf8';
+        ringOpacity = 0.78;
       }
 
       if (ringColor && ringOpacity > 0.01) {

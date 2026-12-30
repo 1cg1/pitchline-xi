@@ -51,7 +51,12 @@ export type CameraMode = 'broadcast' | 'score' | 'tactical';
 
 export type GfxQuality = 'low' | 'med' | 'high';
 
-export type DrawToolMode = 'auto' | 'loft' | 'dribble';
+export type DrawToolMode = 'straight' | 'curve' | 'loft';
+
+export interface InputModifiers {
+  ctrl: boolean;  // Curved pass/shot (attack) or Press (defence)
+  shift: boolean; // Lobbed pass / Air shot (attack) or Cover (defence)
+}
 
 export type MatchPhase =
   | 'PRE_MATCH'
@@ -195,6 +200,7 @@ export type DrawnActionType =
   | 'DEFEND_PRESS'
   | 'DEFEND_MARK'
   | 'DEFEND_SLIDE'
+  | 'DEFEND_SELECT'
   | 'SHOOTOUT_SHOT'
   | 'SHOOTOUT_DIVE';
 
@@ -356,6 +362,7 @@ export interface HudSnapshot {
   awayIsHuman: boolean;
   netRole: NetRole;
   pingMs: number | null;
+  selectedDefenderNumber: number | null;
 }
 
 export interface LobbyState {

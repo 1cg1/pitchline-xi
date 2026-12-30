@@ -22,6 +22,7 @@ export interface HudCallbacks {
   onStartShootout: () => void;
   onMainMenu: () => void;
   onTogglePause: () => void;
+  onToggleControls: () => void;
   onCycleCamera: () => void;
   onCycleGfx: () => void;
   onToggleMute: () => void;
@@ -138,6 +139,9 @@ export class GameHud {
   private halfTimeOverlay!: HTMLElement;
   private fullTimeOverlay!: HTMLElement;
   private pauseOverlay!: HTMLElement;
+  private controlsOverlay!: HTMLElement;
+  private kickoffControls!: HTMLElement;
+  private kickoffControlsWanted = false;
 
   private htScoreBox!: HTMLElement;
   private htStatsBox!: HTMLElement;
@@ -169,6 +173,8 @@ export class GameHud {
   private lastTipKey = '';
   private lastGoalBannerKey = '';
   private lastShootoutKey = '';
+  private lastAtkModKey = '';
+  private lastMentKey = '';
   private renderedModalKey = '';
 
   constructor(root: HTMLElement, prefs: MatchConfigPrefs, cb: HudCallbacks) {
@@ -182,10 +188,41 @@ export class GameHud {
     return this.radarCanvas;
   }
 
+  private buildControlsCardHtml(): string {
+    return `
+      <div class="controls-card">
+        <div class="ctrl-col ctrl-move">
+          <div class="ctrl-heading">Move (With Ball)</div>
+          <div class="ctrl-row"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Move / dribble <em>(or arrows)</em></span></div>
+          <div class="ctrl-row"><kbd>Drag</kbd><span>Off-ball teammate to run</span></div>
+        </div>
+        <div class="ctrl-col ctrl-def">
+          <div class="ctrl-heading">Defend (AI Auto)</div>
+          <div class="ctrl-row"><kbd>AI</kbd><span>AI handles defence</span></div>
+          <div class="ctrl-row"><kbd>Click</kbd><span>Pick player + WASD to move</span></div>
+          <div class="ctrl-row"><kbd>Ctrl</kbd><span>Press</span><kbd>Shift</kbd><span>Cover</span></div>
+        </div>
+        <div class="ctrl-col ctrl-pass">
+          <div class="ctrl-heading">Pass</div>
+          <div class="ctrl-row"><kbd>Click</kbd><span>Straight floor pass</span></div>
+          <div class="ctrl-row"><kbd>Ctrl</kbd><span>Curved pass <em>(click or drag)</em></span></div>
+          <div class="ctrl-row"><kbd>Shift</kbd><span>Lobbed pass</span></div>
+        </div>
+        <div class="ctrl-col ctrl-shoot">
+          <div class="ctrl-heading">Shoot (Click Goal)</div>
+          <div class="ctrl-row"><kbd>Click</kbd><span>Straight low driven</span></div>
+          <div class="ctrl-row"><kbd>Ctrl</kbd><span>Curved shot <em>(click or drag)</em></span></div>
+          <div class="ctrl-row"><kbd>Shift</kbd><span>Air shot <em>(Ctrl+Shift curls high)</em></span></div>
+        </div>
+      </div>
+    `;
+  }
+
   private mount(): void {
     const clubOptions = CLUBS.map(
       (c) => `<option value="${c.id}">${c.name} (${c.shortCode})</option>`,
     ).join('');
+    const controlsCardHtml = this.buildControlsCardHtml();
 
     this.root.innerHTML = `
       <div id="canvas-host"></div>
@@ -221,8 +258,17 @@ export class GameHud {
           <button class="icon-btn" id="btn-gfx" title="Cycle Graphics Quality">GFX · MED</button>
           <button class="icon-btn" id="btn-cam" title="Switch Camera (C)">CAM</button>
           <button class="icon-btn" id="btn-mute" title="Toggle Audio">SFX</button>
+          <button class="icon-btn" id="btn-controls" title="Controls (?)">?</button>
           <button class="icon-btn" id="btn-pause" title="Pause (Esc)">II</button>
         </div>
+      </div>
+
+      <div id="kickoff-controls">
+        <div class="ko-header">
+          <span class="ko-title">Quick Controls</span>
+          <button class="ko-close" id="btn-ko-close">Got it</button>
+        </div>
+        ${controlsCardHtml}
       </div>
 
       <div id="disconnect-banner">
@@ -253,16 +299,16 @@ export class GameHud {
       </div>
 
       <div id="hud-bottom" class="hidden">
-        <div class="control-tip" id="bottom-tip">Drag from ball to pass, curve &amp; shoot · Drag teammate for a run</div>
+        <div class="control-tip" id="bottom-tip">WASD: Move with ball · Click: Straight pass / Low shot · Ctrl: Curve · Shift: Lob / Air</div>
         <div class="pill-group" id="draw-pills">
-          <button class="mode-btn active" data-draw="auto">Auto</button>
-          <button class="mode-btn" data-draw="loft">Loft (Shift)</button>
-          <button class="mode-btn" data-draw="dribble">Dribble</button>
+          <button class="mode-btn active" data-draw="straight">Straight</button>
+          <button class="mode-btn" data-draw="curve">Curve (Ctrl)</button>
+          <button class="mode-btn" data-draw="loft">Lob / Air (Shift)</button>
         </div>
         <div class="pill-group hidden" id="def-pills">
-          <button class="mode-btn" data-ment="high-press">High Press</button>
-          <button class="mode-btn active def" data-ment="balanced">Balanced</button>
-          <button class="mode-btn" data-ment="low-block">Low Block</button>
+          <button class="mode-btn active def" data-ment="balanced">AI Auto</button>
+          <button class="mode-btn" data-ment="high-press">Press (Ctrl)</button>
+          <button class="mode-btn" data-ment="low-block">Cover (Shift)</button>
         </div>
       </div>
 
@@ -388,20 +434,8 @@ export class GameHud {
             </div>
           </div>
 
-          <div class="guide-strip">
-            <div class="guide-item">
-              <strong>Pass &amp; Curve</strong>
-              Draw from ball to teammate or space; bend your line to curl around defenders.
-            </div>
-            <div class="guide-item">
-              <strong>Shoot &amp; Run</strong>
-              Swipe past the goal line to shoot (longer = higher). Drag off-ball teammates to run.
-            </div>
-            <div class="guide-item">
-              <strong>Defend</strong>
-              Tap the ball carrier to press, or drag your defenders to mark &amp; cut lanes.
-            </div>
-          </div>
+          ${controlsCardHtml}
+          <p class="controls-footnote">Drag directly on an off-ball teammate for a run · Press <kbd>?</kbd> anytime to view controls · <kbd>C</kbd> Camera · <kbd>1/2/3</kbd> Defence</p>
         </div>
       </div>
 
@@ -440,8 +474,25 @@ export class GameHud {
         <div class="panel" style="max-width: 380px;">
           <div class="brand-eyebrow">Match Paused</div>
           <button class="primary-btn" id="btn-resume">Resume Match</button>
+          <button class="secondary-btn" id="btn-pause-controls">Controls (?)</button>
           <button class="secondary-btn" id="btn-pause-restart">Restart Match</button>
           <button class="secondary-btn" id="btn-pause-menu">Quit to Menu</button>
+        </div>
+      </div>
+
+      <!-- CONTROLS OVERLAY -->
+      <div class="overlay" id="ov-controls">
+        <div class="panel">
+          <div class="brand-eyebrow">Controls Reference</div>
+          <h2 class="modal-heading">How to Play</h2>
+          ${controlsCardHtml}
+          <div class="ctrl-extras">
+            <div><kbd>Drag teammate</kbd> Send off-ball teammate on a run</div>
+            <div><kbd>Ctrl + Shift</kbd> Curved lobbed pass or curved air shot</div>
+            <div><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> Toggle Press / AI Auto / Cover</div>
+            <div><kbd>C</kbd> Cycle camera · <kbd>Space</kbd> Freeze slow-mo · <kbd>Esc</kbd> Pause</div>
+          </div>
+          <button class="primary-btn" id="btn-controls-close">Got It</button>
         </div>
       </div>
     `;
@@ -524,6 +575,8 @@ export class GameHud {
     this.halfTimeOverlay = this.root.querySelector('#ov-halftime')!;
     this.fullTimeOverlay = this.root.querySelector('#ov-fulltime')!;
     this.pauseOverlay = this.root.querySelector('#ov-pause')!;
+    this.controlsOverlay = this.root.querySelector('#ov-controls')!;
+    this.kickoffControls = this.root.querySelector('#kickoff-controls')!;
 
     this.htScoreBox = this.root.querySelector('#ht-score')!;
     this.htStatsBox = this.root.querySelector('#ht-stats')!;
@@ -606,6 +659,7 @@ export class GameHud {
     this.root.querySelector('#btn-rematch')!.addEventListener('click', () => this.cb.onStartMatch());
     this.root.querySelector('#btn-ft-menu')!.addEventListener('click', () => this.cb.onMainMenu());
     this.root.querySelector('#btn-resume')!.addEventListener('click', () => this.cb.onTogglePause());
+    this.root.querySelector('#btn-pause-controls')!.addEventListener('click', () => this.cb.onToggleControls());
     this.root.querySelector('#btn-pause-restart')!.addEventListener('click', () => {
       this.cb.onTogglePause();
       this.cb.onStartMatch();
@@ -618,13 +672,18 @@ export class GameHud {
     this.camBtn.addEventListener('click', () => this.cb.onCycleCamera());
     this.gfxBtn.addEventListener('click', () => this.cb.onCycleGfx());
     this.muteBtn.addEventListener('click', () => this.cb.onToggleMute());
+    this.root.querySelector('#btn-controls')!.addEventListener('click', () => this.cb.onToggleControls());
+    this.root.querySelector('#btn-controls-close')!.addEventListener('click', () => this.cb.onToggleControls());
+    this.root.querySelector('#btn-ko-close')!.addEventListener('click', () => this.dismissKickoffControls());
+    this.controlsOverlay.addEventListener('click', (e) => {
+      if (e.target === this.controlsOverlay) this.cb.onToggleControls();
+    });
     this.root.querySelector('#btn-pause')!.addEventListener('click', () => this.cb.onTogglePause());
 
     this.drawPills.querySelectorAll('.mode-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const mode = (btn as HTMLElement).dataset.draw as DrawToolMode;
         this.cb.onChangeDrawMode(mode);
-        this.setDrawModeActive(mode);
       });
     });
 
@@ -632,7 +691,6 @@ export class GameHud {
       btn.addEventListener('click', () => {
         const m = (btn as HTMLElement).dataset.ment as Mentality;
         this.cb.onChangeMentality(m);
-        this.setMentalityActive(m);
       });
     });
 
@@ -812,17 +870,54 @@ export class GameHud {
   }
 
   setDrawModeActive(mode: DrawToolMode): void {
+    this.setAttackModifiersActive(mode, false, false);
+  }
+
+  setAttackModifiersActive(mode: DrawToolMode, ctrlHeld: boolean, shiftHeld: boolean): void {
+    const wantCurve = ctrlHeld || mode === 'curve';
+    const wantLoft = shiftHeld || mode === 'loft';
+    const isStraight = !wantCurve && !wantLoft;
+    const key = `${isStraight ? 1 : 0}${wantCurve ? 1 : 0}${wantLoft ? 1 : 0}`;
+    if (key === this.lastAtkModKey) return;
+    this.lastAtkModKey = key;
+
     this.drawPills.querySelectorAll('.mode-btn').forEach((b) => {
-      b.classList.toggle('active', (b as HTMLElement).dataset.draw === mode);
+      const id = (b as HTMLElement).dataset.draw;
+      const active =
+        (id === 'straight' && isStraight) ||
+        (id === 'curve' && wantCurve) ||
+        (id === 'loft' && wantLoft);
+      b.classList.toggle('active', active);
+      b.classList.toggle('curve', id === 'curve' && active);
+      b.classList.toggle('loft', id === 'loft' && active);
     });
   }
 
   setMentalityActive(m: Mentality): void {
+    if (m === this.lastMentKey) return;
+    this.lastMentKey = m;
     this.defPills.querySelectorAll('.mode-btn').forEach((b) => {
-      const active = (b as HTMLElement).dataset.ment === m;
+      const id = (b as HTMLElement).dataset.ment;
+      const active = id === m;
       b.classList.toggle('active', active);
-      b.classList.toggle('def', active);
+      b.classList.toggle('def', active && m === 'balanced');
+      b.classList.toggle('press', active && m === 'high-press');
+      b.classList.toggle('cover', active && m === 'low-block');
     });
+  }
+
+  setControlsOpen(open: boolean): void {
+    this.controlsOverlay.classList.toggle('visible', open);
+  }
+
+  showKickoffControls(): void {
+    this.kickoffControlsWanted = true;
+    this.kickoffControls.classList.add('visible');
+  }
+
+  dismissKickoffControls(): void {
+    this.kickoffControlsWanted = false;
+    this.kickoffControls.classList.remove('visible');
   }
 
   setPaused(paused: boolean): void {
@@ -918,6 +1013,9 @@ export class GameHud {
       this.hudTop.classList.toggle('hidden', !inLiveMatch);
       this.hudBottom.classList.toggle('hidden', !inLiveMatch || snap.phase === 'SHOOTOUT' || snap.phase === 'GOAL_CELEBRATION');
       this.radarWrap.classList.toggle('hidden', !inLiveMatch || snap.phase === 'SHOOTOUT');
+      if (snap.phase !== 'PLAYING' && snap.phase !== 'SET_PIECE' && this.kickoffControlsWanted) {
+        this.dismissKickoffControls();
+      }
       this.lastPhase = snap.phase;
     }
 
@@ -1011,14 +1109,18 @@ export class GameHud {
       ? snap.playerReceiving && !snap.playerHasBall
         ? '1t'
         : 'atk'
-      : 'def';
+      : snap.selectedDefenderNumber !== null
+        ? `def:${snap.selectedDefenderNumber}`
+        : 'def';
     if (tipKey !== this.lastTipKey) {
       this.bottomTip.textContent =
         tipKey === '1t'
-          ? '1-Touch Window: draw now to queue pass or volley!'
+          ? '1-Touch: Click to pass/shoot · Ctrl: Curve · Shift: Lob / Air'
           : tipKey === 'atk'
-            ? 'Drag from ball to pass/curve/shoot · Drag teammate to make a run'
-            : 'Tap ball carrier to press · Drag defenders to mark or slide tackle';
+            ? 'WASD: Move with ball · Click: Straight pass / Low shot · Ctrl: Curve · Shift: Lob / Air'
+            : snap.selectedDefenderNumber !== null
+              ? `Controlling #${snap.selectedDefenderNumber} (WASD) · Click empty pitch for AI · Hold Ctrl: Press · Hold Shift: Cover`
+              : 'AI auto-defends · Click a player + WASD to control · Hold Ctrl: Press · Hold Shift: Cover';
       this.lastTipKey = tipKey;
     }
 
@@ -1065,8 +1167,8 @@ export class GameHud {
             : myLocked && snap.awayIsHuman
               ? 'LOCKED IN · Waiting for opponent...'
               : isKicking
-                ? 'YOUR PENALTY · Draw a curved shot into the goal!'
-                : 'SAVE IT · Swipe left, center, or right to dive!';
+                ? 'PENALTY · Click goal: Low driven · Ctrl: Curve · Shift: Air'
+                : 'SAVE IT · Click left, center, or right · Shift: High save!';
         this.lastShootoutKey = soKey;
       }
     } else if (this.lastShootoutKey !== '') {

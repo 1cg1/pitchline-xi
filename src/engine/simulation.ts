@@ -186,6 +186,10 @@ export class MatchSimulation {
   isDrawing: boolean = false;
   isDrawingAway: boolean = false;
   manualPauseSlowMo: boolean = false;
+  moveInputHome: Vec2 = { x: 0, z: 0 };
+  moveInputAway: Vec2 = { x: 0, z: 0 };
+  selectedDefenderHomeId: string | null = null;
+  selectedDefenderAwayId: string | null = null;
   private possessionRealTimer: number = 0;
   private lastPlayerOwned: boolean = false;
   private pvpSlowMoBudget: number = 1.35;
@@ -242,6 +246,10 @@ export class MatchSimulation {
     this.possessionRealTimer = 0;
     this.lastPlayerOwned = false;
     this.isDrawingAway = false;
+    this.moveInputHome = { x: 0, z: 0 };
+    this.moveInputAway = { x: 0, z: 0 };
+    this.selectedDefenderHomeId = null;
+    this.selectedDefenderAwayId = null;
     this.pvpSlowMoBudget = 1.35;
     this.lastPvpOwnerId = null;
     this.currentSlowMoFactor = 1.0;
@@ -287,6 +295,8 @@ export class MatchSimulation {
     this.goalBanner = null;
     this.queuedAction = null;
     this.queuedActionAway = null;
+    this.selectedDefenderHomeId = null;
+    this.selectedDefenderAwayId = null;
     this.setupSetPiece('KICKOFF', 'away', { x: 0, z: 0 }, true);
     this.phase = 'SET_PIECE';
     this.events.push({ type: 'WHISTLE', text: '2ND HALF' });
@@ -314,6 +324,25 @@ export class MatchSimulation {
     else this.awayMentality = mentality;
   }
 
+  setMoveInput(side: TeamSide, dir: Vec2): void {
+    const mag = Math.hypot(dir.x, dir.z);
+    const norm: Vec2 = mag > 0.05 ? { x: dir.x / mag, z: dir.z / mag } : { x: 0, z: 0 };
+    if (side === 'home') this.moveInputHome = norm;
+    else this.moveInputAway = norm;
+  }
+
+  setSelectedDefender(side: TeamSide, playerId: string | null): void {
+    let validId: string | null = null;
+    if (playerId !== null) {
+      const p = this.getPlayerById(playerId);
+      if (p && p.side === side && p.role !== 'GK') {
+        validId = p.id;
+      }
+    }
+    if (side === 'home') this.selectedDefenderHomeId = validId;
+    else this.selectedDefenderAwayId = validId;
+  }
+
   startShootout(): void {
     this.attackDirHome = 1;
     this.phase = 'SHOOTOUT';
@@ -321,6 +350,8 @@ export class MatchSimulation {
     this.setPiece = null;
     this.queuedAction = null;
     this.queuedActionAway = null;
+    this.selectedDefenderHomeId = null;
+    this.selectedDefenderAwayId = null;
     this.shootout = {
       active: true,
       turnSide: 'home',
@@ -435,6 +466,15 @@ export class MatchSimulation {
 
     const isPlayerOwned = owner?.side === 'home' && owner.manualOrder?.type !== 'dribble';
     const isPlayerSetPiece = this.phase === 'SET_PIECE' && this.setPiece?.side === 'home' && this.setPiece.ready;
+    const isHomeMoving = Math.hypot(this.moveInputHome.x, this.moveInputHome.z) > 0.05;
+
+    if (isPlayerOwned && isHomeMoving && !this.isDrawing) {
+      this.possessionRealTimer = 10;
+      this.manualPauseSlowMo = false;
+      this.lastPlayerOwned = true;
+      this.currentSlowMoFactor += (1.0 - this.currentSlowMoFactor) * Math.min(1, realDt * 14);
+      return this.currentSlowMoFactor;
+    }
 
     if (isPlayerOwned && !this.lastPlayerOwned) {
       this.possessionRealTimer = 0;
@@ -643,6 +683,11 @@ export class MatchSimulation {
         expiresAt: this.clock + 4.8,
         cursor: 0,
       };
+      return;
+    }
+
+    if (preview.type === 'DEFEND_SELECT') {
+      this.setSelectedDefender(side, preview.targetPlayerId ?? null);
       return;
     }
 
@@ -898,6 +943,8 @@ export class MatchSimulation {
     if (this.half === 1 && this.clock >= HALF_DURATION_SEC) {
       this.clock = HALF_DURATION_SEC;
       this.phase = 'HALFTIME';
+      this.selectedDefenderHomeId = null;
+      this.selectedDefenderAwayId = null;
       this.events.push({ type: 'WHISTLE', text: 'HALF TIME' });
       this.events.push({ type: 'HALFTIME' });
       return;
@@ -905,6 +952,8 @@ export class MatchSimulation {
     if (this.half === 2 && this.clock >= FULL_DURATION_SEC) {
       this.clock = FULL_DURATION_SEC;
       this.phase = 'FULLTIME';
+      this.selectedDefenderHomeId = null;
+      this.selectedDefenderAwayId = null;
       this.events.push({ type: 'WHISTLE', text: 'FULL TIME' });
       this.events.push({ type: 'FULLTIME' });
       return;
@@ -1173,6 +1222,7 @@ export class MatchSimulation {
   private stepPlayers(dt: number): void {
     const diff = DIFFICULTY_PARAMS[this.config.difficulty];
     const ownerId = this.ball.ownerId;
+    const ownerObj = ownerId ? this.getPlayerById(ownerId) : null;
 
     for (const p of this.players) {
       p.kickCooldown = Math.max(0, p.kickCooldown - dt);
@@ -1213,21 +1263,54 @@ export class MatchSimulation {
       const hasBall = ownerId === p.id;
       const carryScale = hasBall ? 0.84 + (p.stats.dribbling / 100) * 0.1 : 1.0;
       const staminaScale = 0.86 + p.stamina * 0.14;
-      const maxSpeed = PLAYER_BASE_SPEED * paceScale * carryScale * staminaScale;
-
-      const dx = p.targetPos.x - p.pos.x;
-      const dz = p.targetPos.z - p.pos.z;
-      const d = Math.hypot(dx, dz);
+      const teamMentality = p.side === 'home' ? this.mentality : this.awayMentality;
+      const isDefending = ownerObj !== null ? ownerObj.side !== p.side : this.ball.lastTouchSide !== p.side;
+      const isHumanSide = p.side === 'home' || this.awayIsHuman;
+      const selectedDefId = p.side === 'home' ? this.selectedDefenderHomeId : this.selectedDefenderAwayId;
+      const isManualDef = isHumanSide && isDefending && p.role !== 'GK' && p.id === selectedDefId;
+      const isWasdControlled = isHumanSide && (hasBall || isManualDef);
+      const pressBurst =
+        p.manualOrder?.type === 'press' ||
+        (isDefending && teamMentality === 'high-press' && dist2(p.pos, this.ball.pos) < 16);
+      const maxSpeed = PLAYER_BASE_SPEED * paceScale * carryScale * staminaScale * (pressBurst ? 1.07 : 1.0);
 
       let desVx = 0;
       let desVz = 0;
-      if (d > 0.22) {
-        const speedFactor = clamp(d / 2.2, 0.32, 1.0);
-        desVx = (dx / d) * maxSpeed * speedFactor;
-        desVz = (dz / d) * maxSpeed * speedFactor;
+      let accelRate = 13.5;
+      let turnRate = 11;
+
+      if (isWasdControlled) {
+        accelRate = 22.0;
+        turnRate = 16;
+        const moveIn = p.side === 'home' ? this.moveInputHome : this.moveInputAway;
+        const moveMag = Math.hypot(moveIn.x, moveIn.z);
+        if (moveMag > 0.05) {
+          const nx = moveIn.x / moveMag;
+          const nz = moveIn.z / moveMag;
+          desVx = nx * maxSpeed;
+          desVz = nz * maxSpeed;
+          p.manualOrder = null;
+          p.targetPos = {
+            x: clamp(p.pos.x + nx * 3, -HALF_LENGTH + 0.7, HALF_LENGTH - 0.7),
+            z: clamp(p.pos.z + nz * 3, -HALF_WIDTH + 0.7, HALF_WIDTH - 0.7),
+          };
+        } else {
+          desVx = 0;
+          desVz = 0;
+          p.targetPos = { x: p.pos.x, z: p.pos.z };
+        }
+      } else {
+        const dx = p.targetPos.x - p.pos.x;
+        const dz = p.targetPos.z - p.pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 0.22) {
+          const speedFactor = clamp(d / 2.2, 0.32, 1.0);
+          desVx = (dx / d) * maxSpeed * speedFactor;
+          desVz = (dz / d) * maxSpeed * speedFactor;
+        }
       }
 
-      const accel = 13.5 * dt;
+      const accel = accelRate * dt;
       p.vel.x += clamp(desVx - p.vel.x, -accel, accel);
       p.vel.z += clamp(desVz - p.vel.z, -accel, accel);
 
@@ -1240,7 +1323,7 @@ export class MatchSimulation {
         let delta = targetFacing - p.facing;
         while (delta > Math.PI) delta -= Math.PI * 2;
         while (delta < -Math.PI) delta += Math.PI * 2;
-        p.facing += delta * Math.min(1, dt * 11);
+        p.facing += delta * Math.min(1, dt * turnRate);
         p.stamina = Math.max(0.32, p.stamina - 0.004 * dt * (speed / maxSpeed));
       } else {
         p.stamina = Math.min(1.0, p.stamina + 0.015 * dt);
@@ -1296,11 +1379,23 @@ export class MatchSimulation {
         if (p.id === this.ball.lastKickerId && this.ball.lastKickerImmuneTimer > 0) continue;
 
         const isGk = p.role === 'GK';
+        const defMentality = p.side === 'home' ? this.mentality : this.awayMentality;
+        const selectedDefId = p.side === 'home' ? this.selectedDefenderHomeId : this.selectedDefenderAwayId;
+        const isManualDefIntercept =
+          !isGk &&
+          this.ball.passInProgress &&
+          p.side !== this.ball.lastKickerSide &&
+          p.id === selectedDefId;
+        const isCoverIntercept =
+          !isGk &&
+          this.ball.passInProgress &&
+          p.side !== this.ball.lastKickerSide &&
+          (defMentality === 'low-block' || p.manualOrder?.type === 'mark');
         const reach = isGk
           ? (p.diveTimer > 0 ? 1.75 : GK_CONTROL_RADIUS)
           : p.slideTimer > 0
             ? SLIDE_TACKLE_RADIUS
-            : CONTROL_RADIUS;
+            : CONTROL_RADIUS + (isCoverIntercept ? 0.24 : isManualDefIntercept ? 0.18 : 0);
         const maxY = isGk ? (p.diveTimer > 0 ? 2.35 : 2.05) : 1.45;
 
         if (this.ball.pos.y > maxY) continue;
@@ -1369,6 +1464,8 @@ export class MatchSimulation {
 
         // Capture ball!
         this.ball.ownerId = bestCapturer.id;
+        if (bestCapturer.side === 'home') this.selectedDefenderHomeId = null;
+        else this.selectedDefenderAwayId = null;
         this.ball.isShot = false;
         this.ball.passInProgress = false;
         this.ball.intendedReceiverId = null;
@@ -1417,10 +1514,15 @@ export class MatchSimulation {
       const d = dist2(def.pos, owner.pos);
       if (d < reach) {
         // Resolve fair tackle contest using defending vs dribbling stats
-        const defBonus = def.stats.defending + (isSlide ? 14 : 0) + (def.manualOrder?.type === 'press' ? 10 : 0);
+        const defMentality = def.side === 'home' ? this.mentality : this.awayMentality;
+        const selectedDefId = def.side === 'home' ? this.selectedDefenderHomeId : this.selectedDefenderAwayId;
+        const isManualDef = def.id === selectedDefId;
+        const isPressing = def.manualOrder?.type === 'press' || defMentality === 'high-press';
+        const defBonus = def.stats.defending + (isSlide ? 14 : 0) + (isPressing || isManualDef ? 10 : 0);
         const atkBonus = owner.stats.dribbling + 6;
         const winChance = clamp(0.45 + (defBonus - atkBonus) * 0.015, 0.28, 0.85);
-        if (isSlide || Math.random() < winChance * 0.25 || def.manualOrder?.type === 'press') {
+        const tackleMult = isManualDef ? 0.6 : isPressing ? 0.55 : 0.28;
+        if (isSlide || Math.random() < winChance * tackleMult || def.manualOrder?.type === 'press') {
           const defStats = def.side === 'home' ? this.homeStats : this.awayStats;
           defStats.tackles++;
           owner.stunTimer = STUN_AFTER_TACKLE;
@@ -1428,6 +1530,8 @@ export class MatchSimulation {
           owner.manualOrder = null;
           def.manualOrder = null;
           this.ball.ownerId = def.id;
+          if (def.side === 'home') this.selectedDefenderHomeId = null;
+          else this.selectedDefenderAwayId = null;
           this.ball.lastTouchSide = def.side;
           this.ball.passInProgress = false;
           this.ball.isShot = false;
@@ -1524,6 +1628,8 @@ export class MatchSimulation {
     this.phase = 'GOAL_CELEBRATION';
     this.goalCelebrationTimer = 2.6;
     this.queuedAction = null;
+    this.selectedDefenderHomeId = null;
+    this.selectedDefenderAwayId = null;
     this.ball.isShot = false;
     this.ball.passInProgress = false;
     this.ball.trailType = 'none';
@@ -1551,6 +1657,8 @@ export class MatchSimulation {
     this.ball.setPieceGraceTimer = 0.4;
     this.queuedAction = null;
     this.queuedActionAway = null;
+    this.selectedDefenderHomeId = null;
+    this.selectedDefenderAwayId = null;
 
     // Select appropriate taker
     const own = side === 'home' ? this.homePlayers : this.awayPlayers;
@@ -1701,6 +1809,12 @@ export class MatchSimulation {
       setPiecePill = `${labelMap[this.setPiece.type]} · ${teamCode}`;
     }
 
+    const selectedDefId = localSide === 'home' ? this.selectedDefenderHomeId : this.selectedDefenderAwayId;
+    const selectedDef =
+      this.phase === 'PLAYING' && !playerHasBall && selectedDefId
+        ? this.getPlayerById(selectedDefId)
+        : null;
+
     return {
       phase: this.phase,
       half: this.half,
@@ -1729,6 +1843,7 @@ export class MatchSimulation {
       awayIsHuman: this.awayIsHuman,
       netRole,
       pingMs,
+      selectedDefenderNumber: selectedDef?.number ?? null,
     };
   }
 }

@@ -18,7 +18,8 @@ const COLOR_MAP: Record<DrawPreview['type'], number> = {
   OFF_BALL_RUN: 0x4ade80,
   DEFEND_PRESS: 0xf43f5e,
   DEFEND_SLIDE: 0xef4444,
-  DEFEND_MARK: 0x60a5fa,
+  DEFEND_MARK: 0x38bdf8,
+  DEFEND_SELECT: 0x22c55e,
   SHOOTOUT_DIVE: 0x38bdf8,
 };
 
@@ -223,16 +224,20 @@ export class TrajectoryView {
   ): void {
     // Update persistent manual order arrows first (only show localSide's private tactics!)
     let runIdx = 0;
+    let hasManualDefOrder = false;
     const ownList = localSide === 'home' ? sim.homePlayers : sim.awayPlayers;
     for (const p of ownList) {
       if (!p.manualOrder || runIdx >= MAX_RUN_LINES) continue;
       if (sim.clock >= p.manualOrder.expiresAt) continue;
+      if (p.manualOrder.type === 'press' || p.manualOrder.type === 'mark') {
+        hasManualDefOrder = true;
+      }
       const slot = this.runLines[runIdx++];
       slot.mat.color.setHex(
         p.manualOrder.type === 'press'
           ? 0xf43f5e
           : p.manualOrder.type === 'mark'
-            ? 0x60a5fa
+            ? 0x38bdf8
             : p.manualOrder.type === 'dribble'
               ? 0x34d399
               : 0x4ade80,
@@ -248,13 +253,64 @@ export class TrajectoryView {
         slot.pos[vIdx++] = path[i].z;
       }
       if (p.manualOrder.type === 'press') {
-        slot.pos[vIdx++] = sim.ball.pos.x;
+        const explicitTarget = p.manualOrder.targetPlayerId
+          ? sim.getPlayerById(p.manualOrder.targetPlayerId)
+          : null;
+        const tx = explicitTarget ? explicitTarget.pos.x : sim.ball.pos.x;
+        const tz = explicitTarget ? explicitTarget.pos.z : sim.ball.pos.z;
+        slot.pos[vIdx++] = tx;
         slot.pos[vIdx++] = 0.14;
-        slot.pos[vIdx++] = sim.ball.pos.z;
+        slot.pos[vIdx++] = tz;
       }
       slot.line.geometry.setDrawRange(0, vIdx / 3);
       slot.line.geometry.attributes.position.needsUpdate = true;
       slot.line.visible = true;
+    }
+
+    // Show live Press (red) or Cover (cyan) indicator line when defending with Ctrl/Shift or stance toggle
+    if (!hasManualDefOrder && runIdx < MAX_RUN_LINES && sim.phase === 'PLAYING') {
+      const owner = sim.ball.ownerId ? sim.getPlayerById(sim.ball.ownerId) : null;
+      const isLocalDefending =
+        (owner !== null && owner.side !== localSide) ||
+        (owner === null && sim.ball.lastTouchSide !== localSide);
+      const localMentality = localSide === 'home' ? sim.mentality : sim.awayMentality;
+      if (isLocalDefending && (localMentality === 'high-press' || localMentality === 'low-block')) {
+        const selectedDefId =
+          localSide === 'home' ? sim.selectedDefenderHomeId : sim.selectedDefenderAwayId;
+        let nearest = null as (typeof ownList)[number] | null;
+        let bestD = Infinity;
+        for (const p of ownList) {
+          if (p.role === 'GK' || p.id === selectedDefId) continue;
+          const d = Math.hypot(p.pos.x - sim.ball.pos.x, p.pos.z - sim.ball.pos.z);
+          if (d < bestD) {
+            bestD = d;
+            nearest = p;
+          }
+        }
+        if (nearest) {
+          const slot = this.runLines[runIdx++];
+          if (localMentality === 'high-press') {
+            slot.mat.color.setHex(0xf43f5e);
+            slot.pos[0] = nearest.pos.x;
+            slot.pos[1] = 0.14;
+            slot.pos[2] = nearest.pos.z;
+            slot.pos[3] = owner ? owner.pos.x : sim.ball.pos.x;
+            slot.pos[4] = 0.14;
+            slot.pos[5] = owner ? owner.pos.z : sim.ball.pos.z;
+          } else {
+            slot.mat.color.setHex(0x38bdf8);
+            slot.pos[0] = nearest.pos.x;
+            slot.pos[1] = 0.14;
+            slot.pos[2] = nearest.pos.z;
+            slot.pos[3] = nearest.targetPos.x;
+            slot.pos[4] = 0.14;
+            slot.pos[5] = nearest.targetPos.z;
+          }
+          slot.line.geometry.setDrawRange(0, 2);
+          slot.line.geometry.attributes.position.needsUpdate = true;
+          slot.line.visible = true;
+        }
+      }
     }
     for (let i = runIdx; i < MAX_RUN_LINES; i++) {
       this.runLines[i].line.visible = false;

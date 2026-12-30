@@ -5,8 +5,8 @@ A purely client-side 3D browser football game inspired by *Score!*, scaled up to
 **Live Play:** https://1cg1.github.io/footy-game/
 
 ## Features
-- **Draw-the-line 11v11 gameplay:** Drag from the ball to pass, play through-balls, loft crosses, dribble, and bend curved shots with real Magnus physics.
-- **Off-ball & defensive control:** Drag from any off-ball teammate to send them on a curved run. When defending, tap the opponent ball carrier to press, or drag your own defenders to mark, cover lanes, or slide tackle.
+- **WASD movement + click-first 11v11 gameplay:** Move with the ball using `WASD` (or Arrow keys), and click anywhere for a straight floor pass or straight low driven shot at goal. Hold `Ctrl` to bend passes/shots (click for smart auto-curl or drag to shape the curve), and hold `Shift` for lobbed passes and air shots (`Ctrl`+`Shift` combines both).
+- **AI-assisted defence with manual player control:** Your team handles defence and movement automatically (`AI Auto`). Click any of your outfield players to take control and move them with `WASD` (click the same player or empty pitch to hand back to AI). Hold `Ctrl` (or toggle `Press`) to close down the ball carrier, or hold `Shift` (or toggle `Cover`) to hold shape and block passing lanes. Drag directly from an off-ball teammate while attacking to send them on a run.
 - **Dynamic Score!-style slow-motion:** Time slows smoothly while you have the ball or draw lines, with optional *Smooth Slow-Mo*, *Freeze Draw*, and *Fast Flow* modes.
 - **One-touch queueing:** Draw your next pass or volley while an incoming pass is still mid-air!
 - **Full 5-minute matches:** Two 2:30 halves with end swaps, kick-offs, throw-ins, corners, goal kicks, optional offside calls, half-time stats & live formation switching, and penalty shootouts for ties.
@@ -15,9 +15,13 @@ A purely client-side 3D browser football game inspired by *Score!*, scaled up to
 - **Procedural Web Audio:** Synthesized kicks, net swish, metallic post clang, referee whistles, and dynamic crowd ambience (no external audio assets).
 
 ## Controls
-- **Desktop / Mouse or Trackpad:** Click & drag on the pitch to draw passes, curves, shots, runs, or defensive marks. Hold `Shift` (or right-drag) to force a lofted pass/cross.
-- **Mobile / Touch:** Drag directly with your finger — responsive touch controls with `touch-action: none`.
-- **Shortcuts:** `C` cycle camera (`TV` / `PRO` / `HIGH`), `1 / 2 / 3` defensive mentality (`High Press` / `Balanced` / `Low Block`), `Space` pause/resume slow-mo while holding the ball, `Esc` pause/cancel draw.
+- **Moving with the ball:** `W` `A` `S` `D` (or Arrow keys) to dribble and move freely at live speed.
+- **Passing:** `Click` = Straight floor pass · `Ctrl` + Click/Drag = Curved pass · `Shift` + Click = Lobbed pass (`Ctrl`+`Shift` = curved lob).
+- **Shooting (click goal):** `Click` = Straight low driven shot · `Ctrl` + Click/Drag = Curved shot · `Shift` + Click = Air shot (`Ctrl`+`Shift` = curved air shot).
+- **Defending (AI auto-moves):** Default `AI Auto` handles defence and movement automatically. Click one of your outfield players to control them with `WASD` (click them again or empty pitch to return to AI). Hold `Ctrl` (+ Click) to **Press** the ball carrier, or hold `Shift` (+ Click) to **Cover** lanes and block passes.
+- **Off-ball runs:** While attacking, drag directly from an off-ball teammate to command a run.
+- **Mobile / Touch:** Tap anywhere to pass or shoot; use the bottom pills (`Straight`, `Curve`, `Lob / Air`, and `AI Auto` / `Press` / `Cover`).
+- **Shortcuts:** `?` / `H` open Controls reference, `C` cycle camera (`TV` / `PRO` / `HIGH`), `1 / 2 / 3` toggle `Press` / `AI Auto` / `Cover`, `Space` pause/resume slow-mo while holding the ball, `Esc` close/cancel/pause.
 
 ## Local Development
 ```bash

@@ -1,6 +1,8 @@
 import type {
   DrawPreview,
   DrawToolMode,
+  InputModifiers,
+  Mentality,
   PlayerState,
   TeamSide,
   Vec2,
@@ -40,7 +42,85 @@ export function simplifyStroke(points: Vec2[], minStep: number = 0.65): Vec2[] {
 }
 
 /**
- * Check if a curved trajectory from start -> end with curveOffset crosses the opponent
+ * Compute a smart automatic Magnus curve offset when Ctrl / Curve mode is active
+ * without a hand-bent drag stroke.
+ */
+function computeAutoCurve(
+  start: Vec2,
+  end: Vec2,
+  opponents: PlayerState[],
+  isShot: boolean,
+  attackDir: 1 | -1,
+): number {
+  const dx = end.x - start.x;
+  const dz = end.z - start.z;
+  const L = Math.max(0.5, Math.hypot(dx, dz));
+  const rx = -dz / L;
+  const rz = dx / L;
+
+  // 1. Bend away from the closest opponent/GK obstructing the chord
+  let nearestBlockerDist = isShot ? 4.2 : 3.6;
+  let blockerSigned = 0;
+  let foundBlocker = false;
+  for (const opp of opponents) {
+    const seg = pointToSegment(opp.pos, start, end);
+    if (seg.t > 0.12 && seg.t < 0.9 && seg.dist < nearestBlockerDist) {
+      nearestBlockerDist = seg.dist;
+      blockerSigned = seg.signed;
+      foundBlocker = true;
+    }
+  }
+  if (foundBlocker) {
+    const mag = clamp(L * 0.17, 2.0, 4.8);
+    return blockerSigned >= 0 ? -mag : mag;
+  }
+
+  // 2. Otherwise apply natural finesse curl
+  if (isShot) {
+    const desiredZ = Math.abs(end.z) > 0.4 ? Math.sign(end.z) : -Math.sign(start.z || -attackDir);
+    const sign = rz * desiredZ >= 0 ? 1 : -1;
+    return sign * clamp(L * 0.16, 2.2, 4.4);
+  }
+
+  const desiredZ = -Math.sign(start.z || -attackDir);
+  const sign = rz * desiredZ >= 0 ? 1 : -1;
+  // Avoid unused var warning if rx changes later
+  void rx;
+  return sign * clamp(L * 0.15, 2.0, 4.2);
+}
+
+/**
+ * Determine kick curve offset:
+ * - Strictly 0 (straight) unless Ctrl / Curve mode is active.
+ * - When curved is requested, preserve a deliberate drawn bend or fall back to smart auto-curl.
+ */
+function resolveCurveOffset(
+  wantCurve: boolean,
+  rawPoints: Vec2[],
+  anchorPos: Vec2,
+  endPt: Vec2,
+  opponents: PlayerState[],
+  isShot: boolean,
+  attackDir: 1 | -1,
+): number {
+  if (!wantCurve) return 0;
+
+  if (
+    rawPoints.length >= 2 &&
+    dist2(rawPoints[0], rawPoints[rawPoints.length - 1]) >= 1.8
+  ) {
+    const curvePts = dist2(rawPoints[0], anchorPos) > 4.5 ? [anchorPos, ...rawPoints] : rawPoints;
+    const measured = measureStrokeCurve(curvePts);
+    if (Math.abs(measured.curveOffset) >= 0.75) {
+      return measured.curveOffset;
+    }
+  }
+
+  return computeAutoCurve(anchorPos, endPt, opponents, isShot, attackDir);
+}
+
+/**
+ * Check if a trajectory from start -> end with curveOffset crosses the opponent
  * goal line (x = goalX). Returns intersection z, approximate overshoot distance beyond goal line,
  * and whether the stroke aims clearly toward goal.
  */
@@ -56,12 +136,12 @@ function intersectCurveWithGoalLine(
   const L = Math.hypot(dx, dz);
   const shotDist = Math.hypot(goalX - start.x, -start.z);
 
-  if (L < 3.2 || (end.x - start.x) * attackDir <= 0.5) {
+  if (L < 2.2 || (end.x - start.x) * attackDir <= 0.5) {
     return { crosses: false, zAtGoal: 0, overshoot: 0, shotDist };
   }
 
-  // Only detect shots within realistic shooting range (<= 40m)
-  if (shotDist > 40) {
+  // Only detect shots within realistic shooting range (<= 42m)
+  if (shotDist > 42) {
     return { crosses: false, zAtGoal: 0, overshoot: 0, shotDist };
   }
 
@@ -97,10 +177,9 @@ function intersectCurveWithGoalLine(
     prev = cur;
   }
 
-  // Second check: user ended just short of the goal line (within 4m) pointing right into goal
+  // Second check: user ended just short of the goal line (within 4.5m) pointing right into goal
   const distToLine = (goalX - end.x) * attackDir;
   if (distToLine > 0 && distToLine < 4.5) {
-    // Extend tangent at t=1 straight to goal line
     const tanX = dx - 4 * curveOffset * rx;
     const tanZ = dz - 4 * curveOffset * rz;
     if (tanX * attackDir > 0.2) {
@@ -115,7 +194,7 @@ function intersectCurveWithGoalLine(
   return { crosses: false, zAtGoal: 0, overshoot: 0, shotDist };
 }
 
-/** Find the best teammate to receive a drawn pass/through-ball. */
+/** Find the best teammate to receive a pass/through-ball near the clicked endpoint. */
 function findBestReceiver(
   teammates: PlayerState[],
   carrierId: string,
@@ -147,21 +226,19 @@ function findBestReceiver(
       pointToSegment(mate.pos, midCurve, end).dist,
     );
 
-    // Prefer teammates near the endpoint; allow generous radius for through-balls!
     const maxAcceptDist = isLoft ? 19.0 : 14.5;
     if (dEnd > maxAcceptDist && segDist > 7.0) continue;
 
-    // Score favors endpoint closeness while rewarding teammates who can run onto a through-ball
     const score = dEnd * 0.78 + segDist * 0.45;
     if (score < bestScore) {
       bestScore = score;
       bestPlayer = mate;
-      // Blend intercept slightly toward teammate if they are right beside the line,
-      // otherwise let them sprint onto the drawn endpoint (through-ball feel!).
-      if (dEnd < 3.4) {
+      // Only blend magnetically if clicking right on top of the teammate;
+      // otherwise send the ball strictly to the exact click point for them to run onto.
+      if (dEnd < 2.2) {
         bestIntercept = {
-          x: mate.pos.x * 0.55 + end.x * 0.45,
-          z: mate.pos.z * 0.55 + end.z * 0.45,
+          x: mate.pos.x * 0.45 + end.x * 0.55,
+          z: mate.pos.z * 0.45 + end.z * 0.55,
         };
       } else {
         bestIntercept = { x: end.x, z: end.z };
@@ -172,19 +249,23 @@ function findBestReceiver(
   return { player: bestPlayer, interceptPoint: bestIntercept, distScore: bestScore };
 }
 
-/** Main entry: convert a freehand pitch-space stroke into a typed tactical preview. */
+/** Main entry: convert a pitch-space click or stroke into a typed tactical preview. */
 export function resolveDrawnStroke(
   sim: MatchSimulation,
   rawPointsInput: Vec2[],
   toolMode: DrawToolMode,
-  forceLoftKey: boolean,
+  modifiers: InputModifiers,
   localSide: TeamSide = 'home',
+  defensiveMode: Mentality = 'balanced',
 ): DrawPreview | null {
   if (rawPointsInput.length === 0) return null;
   const rawPoints = simplifyStroke(rawPointsInput, 0.55);
   const firstPt = rawPoints[0];
   const lastPt = rawPoints[rawPoints.length - 1];
   const stroke = measureStrokeCurve(rawPoints);
+
+  const wantCurve = modifiers.ctrl || toolMode === 'curve';
+  const wantLoft = modifiers.shift || toolMode === 'loft';
 
   const ownPlayers = localSide === 'home' ? sim.homePlayers : sim.awayPlayers;
   const oppPlayers = localSide === 'home' ? sim.awayPlayers : sim.homePlayers;
@@ -195,24 +276,41 @@ export function resolveDrawnStroke(
   if (sim.phase === 'SHOOTOUT' && sim.shootout && sim.shootout.phase === 'AIM') {
     const soGoalX = HALF_LENGTH;
     if (sim.shootout.turnSide === localSide) {
-      if (stroke.length < 2.2) return null;
       const startPos = { x: sim.ball.pos.x, z: sim.ball.pos.z };
+      if (dist2(startPos, lastPt) < 2.0 || lastPt.x - startPos.x <= 1.5) return null;
+
+      const curveOffset = resolveCurveOffset(
+        wantCurve,
+        rawPoints,
+        startPos,
+        lastPt,
+        oppPlayers,
+        true,
+        1,
+      );
       const goalHit = intersectCurveWithGoalLine(
         startPos,
         lastPt,
-        stroke.curveOffset,
+        curveOffset,
         soGoalX,
         1,
       );
-      const zTarget = clamp(goalHit.crosses ? goalHit.zAtGoal : (lastPt.z - startPos.z) * 0.85, -GOAL_HALF_WIDTH - 1.2, GOAL_HALF_WIDTH + 1.2);
-      const overshoot = Math.max(0, lastPt.x - soGoalX);
-      const targetY = clamp(0.32 + overshoot * 0.22 + Math.max(0, stroke.length - 13) * 0.08, 0.3, 3.05);
+      const zTarget = clamp(
+        goalHit.crosses ? goalHit.zAtGoal : (lastPt.z - startPos.z) * 0.85,
+        -GOAL_HALF_WIDTH - 1.2,
+        GOAL_HALF_WIDTH + 1.2,
+      );
+      const targetY = wantLoft
+        ? clamp(1.92 + Math.max(0, lastPt.x - soGoalX - 2) * 0.08, 1.72, 2.52)
+        : wantCurve
+          ? 0.50
+          : 0.36;
       const isOverBar = targetY > GOAL_HEIGHT + 0.05;
       const goalTarget: Vec3 = { x: soGoalX, y: targetY, z: zTarget };
       const solved = solveCurvedKick(
         { x: startPos.x, y: BALL_RADIUS, z: startPos.z },
         { x: soGoalX, z: zTarget },
-        stroke.curveOffset,
+        curveOffset,
         'shot',
         targetY,
       );
@@ -221,28 +319,42 @@ export function resolveDrawnStroke(
         solved,
         28,
       );
+      const label = isOverBar
+        ? 'PENALTY · HIGH'
+        : wantCurve && wantLoft
+          ? 'CURVED AIR PENALTY'
+          : wantLoft
+            ? 'AIR PENALTY'
+            : wantCurve
+              ? 'CURVED PENALTY'
+              : 'LOW DRIVEN PENALTY';
+      const subLabel = wantLoft
+        ? 'TOP CORNER'
+        : wantCurve
+          ? 'FINESSE DRIVE'
+          : 'STRAIGHT LOW';
       return {
         type: 'SHOOTOUT_SHOT',
         start: startPos,
         end: { x: soGoalX, z: zTarget },
-        curveOffset: stroke.curveOffset,
+        curveOffset,
         rawPath: rawPoints,
         sampledArc,
         flightTime: solved.flightTime,
         goalTarget,
         isOverBar,
         actorId: sim.shootout.takerId,
-        label: isOverBar ? 'PENALTY · HIGH' : Math.abs(stroke.curveOffset) > 1.8 ? 'CURVED PENALTY' : 'PENALTY SHOT',
-        subLabel: targetY > 1.9 ? 'TOP CORNER' : 'LOW DRIVE',
+        label,
+        subLabel,
         kickKind: 'shot',
         targetY,
       };
     } else {
-      // Defending as GK in shootout: map swipe direction to dive point
+      // Defending as GK in shootout: single click or swipe dives left, center, or right
       const gk = sim.getPlayerById(sim.shootout.keeperId);
-      if (!gk || stroke.length < 0.8) return null;
+      if (!gk) return null;
       const dz = clamp(lastPt.z - gk.pos.z, -GOAL_HALF_WIDTH, GOAL_HALF_WIDTH);
-      const dy = clamp(0.45 + Math.abs(lastPt.x - gk.pos.x) * 0.35, 0.45, 2.2);
+      const dy = wantLoft ? 1.85 : 0.85;
       const target: Vec2 = { x: gk.pos.x, z: dz };
       return {
         type: 'SHOOTOUT_DIVE',
@@ -257,6 +369,7 @@ export function resolveDrawnStroke(
         flightTime: 0.38,
         actorId: gk.id,
         label: Math.abs(dz) < 1.1 ? 'HOLD CENTER' : dz > 0 ? 'DIVE LEFT' : 'DIVE RIGHT',
+        subLabel: wantLoft ? 'HIGH SAVE' : 'LOW SAVE',
         targetY: dy,
       };
     }
@@ -309,12 +422,21 @@ export function resolveDrawnStroke(
         }
       : { x: sim.ball.pos.x, z: sim.ball.pos.z };
 
-    // 1. Check if player drew starting from an OFF-THE-BALL teammate to order a run!
+    // 1. Deliberate drag starting directly on an OFF-THE-BALL teammate commands a run
     const distFromBall = dist2(firstPt, anchorPos);
     const distFromCarrier = dist2(firstPt, carrier.pos);
-    if (sim.phase === 'PLAYING' && distFromBall > 3.2 && distFromCarrier > 3.2) {
+    if (
+      sim.phase === 'PLAYING' &&
+      !wantCurve &&
+      !wantLoft &&
+      toolMode === 'straight' &&
+      rawPoints.length >= 2 &&
+      stroke.length >= 3.0 &&
+      distFromBall > 3.5 &&
+      distFromCarrier > 3.5
+    ) {
       let runMate: PlayerState | null = null;
-      let bestMateD = 3.2;
+      let bestMateD = 2.4;
       for (const mate of ownPlayers) {
         if (mate.id === carrier.id || mate.role === 'GK') continue;
         const d = dist2(firstPt, mate.pos);
@@ -323,7 +445,7 @@ export function resolveDrawnStroke(
           runMate = mate;
         }
       }
-      if (runMate && stroke.length >= 2.0) {
+      if (runMate) {
         const clampedPath = rawPoints.map((pt) => ({
           x: clamp(pt.x, -HALF_LENGTH + 1.5, HALF_LENGTH - 1.5),
           z: clamp(pt.z, -HALF_WIDTH + 1.5, HALF_WIDTH - 1.5),
@@ -345,48 +467,73 @@ export function resolveDrawnStroke(
       }
     }
 
-    // Minimal stroke threshold for kicks/dribbles
-    if (stroke.length < 1.8) return null;
-
-    // Anchor stroke start to the ball / carrier (Score! feel: drag from near ball OR anywhere toward target)
+    // Symmetric clamping so shooting into -X goal works identically to +X goal
     const endClamped: Vec2 = {
-      x: clamp(lastPt.x, -HALF_LENGTH + 0.8, HALF_LENGTH + 12),
+      x: clamp(lastPt.x, -HALF_LENGTH - 12, HALF_LENGTH + 12),
       z: clamp(lastPt.z, -HALF_WIDTH - 2, HALF_WIDTH + 2),
     };
-    const measuredEndX = endClamped.x;
-    const measuredEndZ = endClamped.z;
-    const totalLen = Math.hypot(measuredEndX - anchorPos.x, measuredEndZ - anchorPos.z);
-    if (totalLen < 1.8) return null;
+    const totalLen = dist2(anchorPos, endClamped);
+    if (totalLen < 1.2) return null;
 
-    // Allow curve relative to anchor -> end
-    const curveOffset = stroke.curveOffset;
     const isCornerOrGK =
       sim.phase === 'SET_PIECE' &&
       (sim.setPiece?.type === 'CORNER' || sim.setPiece?.type === 'GOAL_KICK');
-    const isLoftForced = toolMode === 'loft' || forceLoftKey || isCornerOrGK;
 
-    // 2. Check SHOT detection (unless explicitly in dribble mode)
-    if (toolMode !== 'dribble' && !isCornerOrGK) {
+    // 2. Shot detection (straight low driven by default; Shift = air; Ctrl = curved)
+    if (!isCornerOrGK) {
+      const shotCurve = resolveCurveOffset(
+        wantCurve,
+        rawPoints,
+        anchorPos,
+        endClamped,
+        oppPlayers,
+        true,
+        attackDir,
+      );
       const goalHit = intersectCurveWithGoalLine(
         anchorPos,
         endClamped,
-        curveOffset,
+        shotCurve,
         oppGoalX,
         attackDir,
       );
-      if (goalHit.crosses) {
-        const zGoal = clamp(goalHit.zAtGoal, -GOAL_HALF_WIDTH - 2.2, GOAL_HALF_WIDTH + 2.2);
-        // Overshoot past goal line controls shot height!
-        const targetY = clamp(
-          0.35 + goalHit.overshoot * 0.24 + (isLoftForced ? 0.95 : 0),
-          0.28,
-          3.25,
-        );
+      const shotDist = goalHit.shotDist;
+      const clickedGoalMouth =
+        shotDist <= 42 &&
+        (endClamped.x - anchorPos.x) * attackDir > 1.0 &&
+        (endClamped.x - oppGoalX) * attackDir >= -4.2 &&
+        Math.abs(endClamped.z) <= GOAL_HALF_WIDTH + 2.8;
+
+      const isTapInPassToMate =
+        (oppGoalX - endClamped.x) * attackDir > 1.2 &&
+        ownPlayers.some((mate) => mate.id !== carrier.id && dist2(mate.pos, endClamped) < 2.4);
+
+      if ((goalHit.crosses || clickedGoalMouth) && !isTapInPassToMate) {
+        const rawZ = goalHit.crosses ? goalHit.zAtGoal : endClamped.z;
+        const zGoal = clamp(rawZ, -GOAL_HALF_WIDTH - 2.2, GOAL_HALF_WIDTH + 2.2);
+        const overshoot = goalHit.crosses
+          ? goalHit.overshoot
+          : Math.max(0, (endClamped.x - oppGoalX) * attackDir);
+
+        let targetY: number;
+        if (wantLoft) {
+          targetY =
+            overshoot > 10
+              ? clamp(2.52 + (overshoot - 10) * 0.2, 2.52, 3.15)
+              : clamp(1.92 + Math.max(0, overshoot - 3.5) * 0.09, 1.82, 2.52);
+        } else {
+          targetY = wantCurve ? 0.52 : 0.36;
+        }
+
         const isOverBar = targetY > GOAL_HEIGHT + 0.04;
         const solved = solveCurvedKick(
-          { x: anchorPos.x, y: isOneTouchWindow ? Math.max(sim.ball.pos.y, 0.35) : BALL_RADIUS, z: anchorPos.z },
+          {
+            x: anchorPos.x,
+            y: isOneTouchWindow ? Math.max(sim.ball.pos.y, 0.35) : BALL_RADIUS,
+            z: anchorPos.z,
+          },
           { x: oppGoalX, z: zGoal },
-          curveOffset,
+          shotCurve,
           'shot',
           targetY,
         );
@@ -396,20 +543,33 @@ export function resolveDrawnStroke(
           28,
         );
         const isTopBins = !isOverBar && targetY > 1.78 && Math.abs(zGoal) > 2.35;
+        const label = isOverBar
+          ? 'HIGH!'
+          : wantCurve && wantLoft
+            ? 'CURVED AIR SHOT'
+            : wantLoft
+              ? 'AIR SHOT'
+              : wantCurve
+                ? 'CURVED SHOT'
+                : 'LOW DRIVEN SHOT';
         const subLabel = isOverBar
           ? 'OVER THE BAR'
           : isTopBins
             ? 'TOP BINS!'
             : isOneTouchWindow
               ? 'ONE-TOUCH VOLLEY'
-              : Math.abs(curveOffset) > 2.0
-                ? `${Math.round(goalHit.shotDist)}m CURLER`
-                : `${Math.round(goalHit.shotDist)}m STRIKE`;
+              : wantCurve && wantLoft
+                ? `${Math.round(shotDist)}m CURLED AIR`
+                : wantLoft
+                  ? `${Math.round(shotDist)}m IN THE AIR`
+                  : wantCurve
+                    ? `${Math.round(shotDist)}m CURLER`
+                    : `${Math.round(shotDist)}m LOW DRIVE`;
         return {
           type: 'SHOT',
           start: anchorPos,
           end: { x: oppGoalX, z: zGoal },
-          curveOffset,
+          curveOffset: shotCurve,
           rawPath: rawPoints,
           sampledArc,
           flightTime: solved.flightTime,
@@ -417,7 +577,7 @@ export function resolveDrawnStroke(
           isOverBar,
           isOneTouch: isOneTouchWindow,
           actorId: carrier.id,
-          label: isOverBar ? 'HIGH!' : Math.abs(curveOffset) > 1.8 ? 'CURVED SHOT' : 'SHOT',
+          label,
           subLabel,
           kickKind: 'shot',
           targetY,
@@ -425,58 +585,31 @@ export function resolveDrawnStroke(
       }
     }
 
-    // Clamp pitch end point for passes & dribbles
+    // 4. Pass / Through-Ball / Curved Pass / Lobbed Pass (strictly modifier-controlled)
     const passEnd: Vec2 = {
       x: clamp(endClamped.x, -HALF_LENGTH + 1.0, HALF_LENGTH - 1.0),
       z: clamp(endClamped.z, -HALF_WIDTH + 1.0, HALF_WIDTH - 1.0),
     };
-    const passLen = dist2(anchorPos, passEnd);
+    const isLoft = wantLoft;
+    const passCurve = resolveCurveOffset(
+      wantCurve,
+      rawPoints,
+      anchorPos,
+      passEnd,
+      oppPlayers,
+      false,
+      attackDir,
+    );
 
-    // 3. Check best teammate receiver
     const rec = findBestReceiver(
       ownPlayers,
       carrier.id,
       anchorPos,
       passEnd,
-      curveOffset,
-      isLoftForced || passLen > 28,
+      passCurve,
+      isLoft,
     );
 
-    // 4. Dribble detection
-    const canDribble = sim.phase === 'PLAYING' && !isOneTouchWindow;
-    const isShortOpenCarry =
-      canDribble &&
-      !isLoftForced &&
-      passLen >= 2.0 &&
-      passLen <= 15.5 &&
-      (!rec.player || dist2(rec.player.pos, passEnd) > 4.2);
-
-    if (canDribble && (toolMode === 'dribble' || isShortOpenCarry)) {
-      const dribblePath: Vec2[] = rawPoints.map((pt) => ({
-        x: clamp(pt.x, -HALF_LENGTH + 1.2, HALF_LENGTH - 1.2),
-        z: clamp(pt.z, -HALF_WIDTH + 1.2, HALF_WIDTH - 1.2),
-      }));
-      // Ensure path begins cleanly near the carrier
-      if (dist2(dribblePath[0], carrier.pos) > 1.8) {
-        dribblePath.unshift({ ...carrier.pos });
-      }
-      const arc = dribblePath.map((p) => ({ x: p.x, y: 0.14, z: p.z }));
-      return {
-        type: 'DRIBBLE',
-        start: anchorPos,
-        end: dribblePath[dribblePath.length - 1],
-        curveOffset,
-        rawPath: dribblePath,
-        sampledArc: arc,
-        flightTime: passLen / (PLAYER_BASE_SPEED * 0.9),
-        actorId: carrier.id,
-        label: 'DRIBBLE',
-        subLabel: `#${carrier.number} CARRY`,
-      };
-    }
-
-    // 5. Pass / Through-Ball / Lofted Pass / Cross
-    const isLoft = isLoftForced || passLen > 28;
     const targetPt = rec.player ? rec.interceptPoint : passEnd;
     const isThrough =
       !!rec.player &&
@@ -487,7 +620,7 @@ export function resolveDrawnStroke(
     const solved = solveCurvedKick(
       { x: anchorPos.x, y: BALL_RADIUS, z: anchorPos.z },
       targetPt,
-      curveOffset,
+      passCurve,
       kickKind,
       isLoft ? 0.5 : BALL_RADIUS,
     );
@@ -513,15 +646,24 @@ export function resolveDrawnStroke(
       targetPt.x * attackDir > HALF_LENGTH - 20 &&
       Math.abs(targetPt.z) < 14;
 
-    const label = isCornerOrGK && sim.setPiece?.type === 'CORNER'
-      ? 'CORNER CROSS'
-      : isCross
-        ? 'LOFTED CROSS'
-        : isLoft
-          ? 'LOFTED PASS'
-          : isThrough
-            ? 'THROUGH BALL'
-            : 'PASS';
+    const label =
+      isCornerOrGK && sim.setPiece?.type === 'CORNER' && isLoft
+        ? wantCurve
+          ? 'WHIPPED CORNER'
+          : 'CORNER CROSS'
+        : isCross
+          ? wantCurve
+            ? 'WHIPPED CROSS'
+            : 'LOBBED CROSS'
+          : isLoft && wantCurve
+            ? 'CURVED LOB'
+            : isLoft
+              ? 'LOBBED PASS'
+              : wantCurve
+                ? 'CURVED PASS'
+                : isThrough
+                  ? 'THROUGH BALL'
+                  : 'GROUND PASS';
 
     const subLabel = isOffsideWarning
       ? 'OFFSIDE!'
@@ -533,7 +675,7 @@ export function resolveDrawnStroke(
       type: actionType,
       start: anchorPos,
       end: targetPt,
-      curveOffset,
+      curveOffset: passCurve,
       rawPath: rawPoints,
       sampledArc,
       flightTime: solved.flightTime,
@@ -550,101 +692,111 @@ export function resolveDrawnStroke(
     };
   }
 
-  // --- Defending (Opponent has possession or loose ball near opponent) ---
-  const carrier = owner ?? oppPlayers.reduce((best, p) =>
-    dist2(p.pos, sim.ball.pos) < dist2(best.pos, sim.ball.pos) ? p : best,
-  );
-  const ballPos2: Vec2 = { x: sim.ball.pos.x, z: sim.ball.pos.z };
+  // --- Revamped Defending (AI Auto + Click Player to Control w/ WASD + Ctrl Press / Shift Cover) ---
+  const wantPress = modifiers.ctrl || defensiveMode === 'high-press';
+  const wantCover = !wantPress && (modifiers.shift || defensiveMode === 'low-block');
+  const nonGkOwn = ownPlayers.filter((p) => p.role !== 'GK');
+  if (nonGkOwn.length === 0) return null;
 
-  // Quick tap near opponent ball carrier => nearest non-GK defender presses!
-  if (stroke.length < 1.8 && dist2(firstPt, ballPos2) < 5.5) {
-    const defender = ownPlayers
-      .filter((p) => p.role !== 'GK')
-      .reduce((best, p) =>
-        dist2(p.pos, ballPos2) < dist2(best.pos, ballPos2) ? p : best,
-      );
-    if (!defender) return null;
+  if (!wantPress && !wantCover) {
+    let clickedDef: PlayerState | null = null;
+    let bestDefD = 3.8;
+    for (const p of nonGkOwn) {
+      const d = dist2(lastPt, p.pos);
+      if (d < bestDefD) {
+        bestDefD = d;
+        clickedDef = p;
+      }
+    }
+    if (!clickedDef) return null;
+    const currentlySelected =
+      localSide === 'home' ? sim.selectedDefenderHomeId : sim.selectedDefenderAwayId;
+    const isRelease = clickedDef.id === currentlySelected;
     return {
-      type: 'DEFEND_PRESS',
-      start: { ...defender.pos },
-      end: { ...ballPos2 },
+      type: 'DEFEND_SELECT',
+      start: { ...clickedDef.pos },
+      end: { ...clickedDef.pos },
       curveOffset: 0,
-      rawPath: [{ ...defender.pos }, { ...ballPos2 }],
-      sampledArc: [
-        { x: defender.pos.x, y: 0.14, z: defender.pos.z },
-        { x: ballPos2.x, y: 0.14, z: ballPos2.z },
-      ],
-      flightTime: 0.5,
-      targetPlayerId: carrier.id,
-      actorId: defender.id,
-      label: `PRESS → #${defender.number}`,
+      rawPath: [],
+      sampledArc: [],
+      flightTime: 0,
+      actorId: clickedDef.id,
+      targetPlayerId: isRelease ? undefined : clickedDef.id,
+      label: isRelease ? `RELEASE #${clickedDef.number}` : `CONTROL #${clickedDef.number}`,
+      subLabel: isRelease ? 'RETURN TO AI AUTO' : 'CLICK + WASD TO MOVE',
     };
   }
 
-  // Drag starting near one of our defenders
-  let defender: PlayerState | null = null;
-  let bestDefD = 4.2;
-  for (const p of ownPlayers) {
-    if (p.role === 'GK') continue;
-    const d = dist2(firstPt, p.pos);
-    if (d < bestDefD) {
-      bestDefD = d;
-      defender = p;
-    }
-  }
-  if (!defender || stroke.length < 1.5) return null;
+  const carrier =
+    owner ??
+    oppPlayers.reduce((best, p) =>
+      dist2(p.pos, sim.ball.pos) < dist2(best.pos, sim.ball.pos) ? p : best,
+    );
 
+  if (wantPress) {
+    let targetOpp: PlayerState = carrier;
+    let bestOppD = 4.5;
+    for (const opp of oppPlayers) {
+      if (opp.role === 'GK') continue;
+      const d = dist2(lastPt, opp.pos);
+      if (d < bestOppD) {
+        bestOppD = d;
+        targetOpp = opp;
+      }
+    }
+    const defender = nonGkOwn.reduce((best, p) =>
+      dist2(p.pos, targetOpp.pos) < dist2(best.pos, targetOpp.pos) ? p : best,
+    );
+    return {
+      type: 'DEFEND_PRESS',
+      start: { ...defender.pos },
+      end: { ...targetOpp.pos },
+      curveOffset: 0,
+      rawPath: [{ ...defender.pos }, { ...targetOpp.pos }],
+      sampledArc: [
+        { x: defender.pos.x, y: 0.14, z: defender.pos.z },
+        { x: targetOpp.pos.x, y: 0.14, z: targetOpp.pos.z },
+      ],
+      flightTime: 0.45,
+      targetPlayerId: targetOpp.id,
+      actorId: defender.id,
+      label: `PRESS #${defender.number}`,
+      subLabel: targetOpp.id === carrier.id ? 'CLOSE DOWN BALL' : `PRESS #${targetOpp.number}`,
+    };
+  }
+
+  // Cover / Mark (Shift)
   const endClamped: Vec2 = {
     x: clamp(lastPt.x, -HALF_LENGTH + 1.0, HALF_LENGTH - 1.0),
     z: clamp(lastPt.z, -HALF_WIDTH + 1.0, HALF_WIDTH - 1.0),
   };
-
-  // Dragging onto/through AI ball carrier -> Press or Slide Tackle!
-  const endDistToBall = dist2(endClamped, ballPos2);
-  const segDistToBall = pointToSegment(ballPos2, defender.pos, endClamped).dist;
-  if (endDistToBall < 4.5 || segDistToBall < 1.8) {
-    const isSlide =
-      segDistToBall < 1.8 &&
-      dist2(defender.pos, ballPos2) < 6.2 &&
-      stroke.length > 2.2 &&
-      endDistToBall > 0.7;
-    return {
-      type: isSlide ? 'DEFEND_SLIDE' : 'DEFEND_PRESS',
-      start: { ...defender.pos },
-      end: endClamped,
-      curveOffset: 0,
-      rawPath: rawPoints,
-      sampledArc: [
-        { x: defender.pos.x, y: 0.14, z: defender.pos.z },
-        { x: endClamped.x, y: 0.14, z: endClamped.z },
-      ],
-      flightTime: 0.45,
-      targetPlayerId: carrier.id,
-      actorId: defender.id,
-      label: isSlide ? `SLIDE TACKLE #${defender.number}` : `PRESS #${defender.number}`,
-    };
-  }
-
-  // Otherwise: mark / cover passing lane
   let markTarget: PlayerState | null = null;
   let bestOppD = 4.0;
   for (const opp of oppPlayers) {
+    if (opp.role === 'GK') continue;
     const d = dist2(endClamped, opp.pos);
     if (d < bestOppD) {
       bestOppD = d;
       markTarget = opp;
     }
   }
+  const defender = nonGkOwn.reduce((best, p) =>
+    dist2(p.pos, endClamped) < dist2(best.pos, endClamped) ? p : best,
+  );
   return {
     type: 'DEFEND_MARK',
     start: { ...defender.pos },
     end: endClamped,
-    curveOffset: stroke.curveOffset,
-    rawPath: rawPoints,
-    sampledArc: rawPoints.map((p) => ({ x: p.x, y: 0.14, z: p.z })),
-    flightTime: stroke.length / PLAYER_BASE_SPEED,
+    curveOffset: 0,
+    rawPath: [{ ...defender.pos }, endClamped],
+    sampledArc: [
+      { x: defender.pos.x, y: 0.14, z: defender.pos.z },
+      { x: endClamped.x, y: 0.14, z: endClamped.z },
+    ],
+    flightTime: Math.max(0.25, dist2(defender.pos, endClamped) / PLAYER_BASE_SPEED),
     targetPlayerId: markTarget?.id,
     actorId: defender.id,
-    label: markTarget ? `MARK #${markTarget.number}` : `COVER LANE #${defender.number}`,
+    label: markTarget ? `COVER #${markTarget.number}` : 'COVER ZONE',
+    subLabel: `#${defender.number} HOLDS SHAPE`,
   };
 }

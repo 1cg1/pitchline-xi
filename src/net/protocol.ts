@@ -62,7 +62,9 @@ export type NetGuestInput =
   | { kind: 'drawing'; active: boolean }
   | { kind: 'mentality'; mentality: Mentality }
   | { kind: 'formation'; formation: FormationId }
-  | { kind: 'club'; clubId: string };
+  | { kind: 'club'; clubId: string }
+  | { kind: 'move'; x: number; z: number }
+  | { kind: 'select_defender'; playerId: string | null };
 
 export type NetControlMsg =
   | { kind: 'start'; cfg: NetLobbyConfig }
@@ -106,6 +108,7 @@ export interface StateSnapshot {
   homeFormation: FormationId;
   awayFormation: FormationId;
   awayMentality: Mentality;
+  awayDefId: string | null;
   pvpTempo: PvpTempo;
   offsideEnabled: boolean;
   events: MatchEvent[];
@@ -193,6 +196,7 @@ export function encodeSnapshot(
     homeFormation: sim.config.homeFormation,
     awayFormation: sim.config.awayFormation,
     awayMentality: sim.awayMentality,
+    awayDefId: sim.selectedDefenderAwayId,
     pvpTempo: sim.pvpTempo,
     offsideEnabled: sim.config.offsideEnabled,
     events,
@@ -214,6 +218,7 @@ function applyDiscreteState(sim: MatchSimulation, snap: StateSnapshot): void {
   sim.config.awayFormation = snap.awayFormation;
   sim.config.offsideEnabled = snap.offsideEnabled;
   sim.awayMentality = snap.awayMentality;
+  sim.selectedDefenderAwayId = snap.awayDefId ?? null;
 
   sim.ball.ownerId = snap.ownerId;
   sim.ball.intendedReceiverId = snap.intendedId;

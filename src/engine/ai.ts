@@ -60,17 +60,26 @@ export function computeTeamTargets(
   const ballFracZ = clamp(ballPos.z / HALF_WIDTH, -1, 1);
 
   const mentalityShift =
-    mentality === 'high-press' ? 10.5 : mentality === 'low-block' ? -9.5 : 0;
+    mentality === 'high-press' ? 11.0 : mentality === 'low-block' ? -10.0 : 0;
 
-  // Determine the single primary presser when defending
+  const isHumanSide = side === 'home' || sim.awayIsHuman;
+  const selectedDefId =
+    isHumanSide && !hasPossession && sim.phase === 'PLAYING'
+      ? side === 'home'
+        ? sim.selectedDefenderHomeId
+        : sim.selectedDefenderAwayId
+      : null;
+
+  // Determine the primary presser and secondary cover/press defender when defending
+  // (exclude the manually controlled defender so AI teammates execute Press/Cover!)
   let primaryPresserId: string | null = null;
   let secondaryCoverId: string | null = null;
   if (!hasPossession && sim.phase === 'PLAYING') {
     const candidates = ownPlayers
-      .filter((p) => p.role !== 'GK' && p.stunTimer <= 0)
+      .filter((p) => p.role !== 'GK' && p.stunTimer <= 0 && p.id !== selectedDefId)
       .sort((a, b) => dist2(a.pos, ballPos) - dist2(b.pos, ballPos));
     primaryPresserId = candidates[0]?.id ?? null;
-    if (candidates[1] && mentality !== 'low-block') {
+    if (candidates[1]) {
       secondaryCoverId = candidates[1].id;
     }
   }
@@ -83,13 +92,24 @@ export function computeTeamTargets(
       continue;
     }
 
+    // Do not overwrite targetPos for human WASD-controlled ball carrier or selected defender
+    if (isHumanSide && owner && owner.id === player.id) {
+      continue;
+    }
+    if (selectedDefId !== null && player.id === selectedDefId) {
+      continue;
+    }
+
     // Active manual order overrides formation AI (for player-controlled side)
     if (player.manualOrder && sim.clock < player.manualOrder.expiresAt) {
       const ord = player.manualOrder;
       if (ord.type === 'press') {
-        const target = sim.ball.ownerId
-          ? sim.getPlayerById(sim.ball.ownerId)?.pos ?? ballPos
-          : ballPos;
+        const explicitTarget = ord.targetPlayerId ? sim.getPlayerById(ord.targetPlayerId) : null;
+        const target = explicitTarget
+          ? explicitTarget.pos
+          : sim.ball.ownerId
+            ? sim.getPlayerById(sim.ball.ownerId)?.pos ?? ballPos
+            : ballPos;
         player.targetPos = { x: target.x, z: target.z };
         continue;
       }
@@ -187,22 +207,76 @@ export function computeTeamTargets(
         }
       }
     } else {
-      // Defending: single primary presser charges ball carrier!
+      // Defending: behavior adapts clearly to AI Auto (balanced), Press (high-press), or Cover (low-block)
       if (player.id === primaryPresserId) {
-        const ballDistFromOwnGoal = (ballPos.x + HALF_LENGTH * attackDir) * attackDir;
-        const pressRadius = mentality === 'high-press' ? 105 : mentality === 'low-block' ? 46 : 78;
-        if (ballDistFromOwnGoal < pressRadius || dist2(player.pos, ballPos) < 16) {
-          // Slightly lead the opponent toward the touchline
-          tx = ballPos.x - 0.35 * attackDir;
+        if (mentality === 'high-press') {
+          tx = ballPos.x - 0.15 * attackDir;
           tz = ballPos.z;
+        } else if (mentality === 'low-block') {
+          // Contain / jockey goal-side instead of diving in recklessly
+          const ownGoalX = -HALF_LENGTH * attackDir;
+          const toGoal = normalize2({ x: ownGoalX - ballPos.x, z: -ballPos.z });
+          const inOwnBox =
+            (ballPos.x - ownGoalX) * attackDir < PENALTY_BOX_DEPTH &&
+            Math.abs(ballPos.z) < PENALTY_BOX_HALF_W;
+          const holdDist = inOwnBox ? 1.5 : 2.8;
+          tx = ballPos.x + toGoal.x * holdDist;
+          tz = ballPos.z + toGoal.z * holdDist;
+        } else {
+          const ballDistFromOwnGoal = (ballPos.x + HALF_LENGTH * attackDir) * attackDir;
+          const pressRadius = 78;
+          if (ballDistFromOwnGoal < pressRadius || dist2(player.pos, ballPos) < 16) {
+            tx = ballPos.x - 0.35 * attackDir;
+            tz = ballPos.z;
+          }
         }
       } else if (player.id === secondaryCoverId) {
-        // Cover shadow slightly behind the presser toward own goal
-        const ownGoalX = -HALF_LENGTH * attackDir;
-        const toGoal = normalize2({ x: ownGoalX - ballPos.x, z: -ballPos.z });
-        tx = ballPos.x + toGoal.x * 8.0;
-        tz = ballPos.z + toGoal.z * 5.0;
+        if (mentality === 'high-press') {
+          // Press the nearest opponent passing option within 16m, or double-team close ball carrier
+          const passOption = oppPlayers
+            .filter((o) => o.role !== 'GK' && o.id !== owner?.id && dist2(o.pos, ballPos) < 16)
+            .sort((a, b) => dist2(a.pos, player.pos) - dist2(b.pos, player.pos))[0];
+          if (passOption) {
+            tx = passOption.pos.x - 0.6 * attackDir;
+            tz = passOption.pos.z;
+          } else if (dist2(player.pos, ballPos) < 9) {
+            tx = ballPos.x - 0.35 * attackDir;
+            tz = ballPos.z;
+          } else {
+            const ownGoalX = -HALF_LENGTH * attackDir;
+            const toGoal = normalize2({ x: ownGoalX - ballPos.x, z: -ballPos.z });
+            tx = ballPos.x + toGoal.x * 6.5;
+            tz = ballPos.z + toGoal.z * 4.0;
+          }
+        } else if (mentality === 'low-block') {
+          // Screen the passing lane between the ball and the most dangerous nearby attacker
+          const ownGoalX = -HALF_LENGTH * attackDir;
+          const dangerousOpp = oppPlayers
+            .filter((o) => o.role !== 'GK' && o.id !== owner?.id)
+            .sort((a, b) => {
+              const aDanger = dist2(a.pos, { x: ownGoalX, z: 0 }) + dist2(a.pos, ballPos) * 0.45;
+              const bDanger = dist2(b.pos, { x: ownGoalX, z: 0 }) + dist2(b.pos, ballPos) * 0.45;
+              return aDanger - bDanger;
+            })[0];
+          if (dangerousOpp) {
+            tx = dangerousOpp.pos.x * 0.65 + ballPos.x * 0.35;
+            tz = dangerousOpp.pos.z * 0.65 + ballPos.z * 0.35;
+          } else {
+            const toGoal = normalize2({ x: ownGoalX - ballPos.x, z: -ballPos.z });
+            tx = ballPos.x + toGoal.x * 7.5;
+            tz = ballPos.z + toGoal.z * 4.5;
+          }
+        } else {
+          // Cover shadow slightly behind the presser toward own goal
+          const ownGoalX = -HALF_LENGTH * attackDir;
+          const toGoal = normalize2({ x: ownGoalX - ballPos.x, z: -ballPos.z });
+          tx = ballPos.x + toGoal.x * 8.0;
+          tz = ballPos.z + toGoal.z * 5.0;
+        }
       } else if (isBackLine) {
+        if (mentality === 'low-block') {
+          tz *= 0.85;
+        }
         // Back line tracks dangerous nearby runners goal-side
         let nearestRunner: PlayerState | null = null;
         let bestRD = 10.5;

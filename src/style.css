@@ -382,8 +382,33 @@ body,
   color: #07111a;
 }
 
+.mode-btn.active.curve {
+  background: #a78bfa;
+  color: #07111a;
+}
+
+.mode-btn.active.loft {
+  background: #38bdf8;
+  color: #07111a;
+}
+
+.mode-btn.active.dribble {
+  background: var(--accent-green);
+  color: #07111a;
+}
+
 .mode-btn.active.def {
-  background: var(--accent-cyan);
+  background: var(--accent-green);
+  color: #07111a;
+}
+
+.mode-btn.active.press {
+  background: var(--accent-red);
+  color: #ffffff;
+}
+
+.mode-btn.active.cover {
+  background: #38bdf8;
   color: #07111a;
 }
 
@@ -627,28 +652,201 @@ body,
   background: rgba(255, 255, 255, 0.14);
 }
 
-.guide-strip {
+/* Clear Controls Card (Main Screen, Kick-Off Banner & Controls Modal) */
+#ov-controls {
+  z-index: 65;
+}
+
+.modal-heading {
+  text-align: center;
+  font-size: 24px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  margin: 4px 0 14px;
+}
+
+.controls-card {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: 1fr 1fr;
   gap: 8px;
   margin-top: 14px;
   padding-top: 12px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
 }
 
-.guide-item {
+.ctrl-col {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-top-width: 2px;
+  border-radius: 10px;
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ctrl-col.ctrl-move {
+  border-top-color: #34d399;
+}
+
+.ctrl-col.ctrl-pass {
+  border-top-color: #38bdf8;
+}
+
+.ctrl-col.ctrl-shoot {
+  border-top-color: #fbbf24;
+}
+
+.ctrl-col.ctrl-def {
+  border-top-color: #f43f5e;
+}
+
+.ctrl-heading {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  margin-bottom: 1px;
+}
+
+.ctrl-move .ctrl-heading {
+  color: #6ee7b7;
+}
+
+.ctrl-pass .ctrl-heading {
+  color: #7dd3fc;
+}
+
+.ctrl-shoot .ctrl-heading {
+  color: #fde68a;
+}
+
+.ctrl-def .ctrl-heading {
+  color: #fda4af;
+}
+
+.ctrl-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 5px;
+  font-size: 11px;
+  color: #e2e8f0;
+  line-height: 1.25;
+}
+
+.ctrl-row em {
+  color: var(--text-dim);
+  font-style: normal;
+  font-size: 10px;
+}
+
+kbd {
+  display: inline-block;
+  flex-shrink: 0;
+  min-width: 22px;
+  text-align: center;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-bottom-width: 2px;
+  color: #f8fafc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1.25;
+}
+
+.controls-footnote {
+  margin-top: 9px;
+  text-align: center;
+  font-size: 10.5px;
+  color: var(--text-dim);
+  line-height: 1.45;
+}
+
+.controls-footnote kbd {
+  min-width: 0;
+  padding: 1px 4px;
+}
+
+.ctrl-extras {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 10px;
   font-size: 11px;
   color: #cbd5e1;
-  line-height: 1.35;
 }
 
-.guide-item strong {
-  display: block;
-  color: var(--accent);
-  font-size: 10px;
-  letter-spacing: 0.08em;
+.ctrl-extras kbd {
+  min-width: 0;
+  padding: 1px 5px;
+  margin-right: 3px;
+}
+
+/* Non-blocking Kick-Off Quick Controls Card */
+#kickoff-controls {
+  position: absolute;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(560px, calc(100vw - 28px));
+  z-index: 26;
+  display: none;
+  flex-direction: column;
+  padding: 10px 12px 12px;
+  border-radius: 14px;
+  background: rgba(8, 16, 28, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+  pointer-events: auto;
+}
+
+#kickoff-controls.visible {
+  display: flex;
+}
+
+#kickoff-controls .controls-card {
+  margin-top: 6px;
+  padding-top: 0;
+  border-top: none;
+}
+
+.ko-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ko-title {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  margin-bottom: 2px;
+  color: var(--accent-cyan);
+}
+
+.ko-close {
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-main);
+  border-radius: 7px;
+  padding: 3px 10px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+}
+
+.ko-close:hover {
+  background: rgba(255, 255, 255, 0.16);
 }
 
 /* Stats Table (Halftime / Fulltime) */
@@ -724,7 +922,8 @@ body,
   .setup-grid {
     grid-template-columns: 1fr;
   }
-  .guide-strip {
+  .controls-card,
+  .ctrl-extras {
     grid-template-columns: 1fr;
   }
   .sb-team {

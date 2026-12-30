@@ -138,7 +138,10 @@ export function solveCurvedKick(
   let speed: number;
   let kH: number; // horizontal damping used during flight
   if (kind === 'shot') {
-    speed = clamp(24.5 + L * 0.28, 25.0, 34.0);
+    speed =
+      targetY <= 0.65
+        ? clamp(27.0 + L * 0.28, 27.5, 36.0)
+        : clamp(24.0 + L * 0.26, 24.5, 33.0);
     kH = AIR_DRAG;
   } else if (kind === 'loft') {
     speed = clamp(16.5 + L * 0.16, 17.5, 25.5);
@@ -151,7 +154,11 @@ export function solveCurvedKick(
 
   // Account slightly for arc length so curved passes don't feel sluggish
   const arcLen = Math.hypot(L, curveOffset * 1.6);
-  const T = clamp(arcLen / speed, kind === 'shot' ? 0.22 : 0.26, kind === 'loft' ? 2.35 : 1.75);
+  const T = clamp(
+    arcLen / speed,
+    kind === 'shot' ? 0.22 : 0.26,
+    kind === 'loft' ? 2.35 : kind === 'ground' ? 2.15 : 1.75,
+  );
 
   const ux = dx / L;
   const uz = dz / L;
@@ -207,7 +214,7 @@ export function solveCurvedKick(
 
   // Cap total horizontal launch speed slightly to avoid tunneling through posts
   const hSpeed = Math.hypot(vx, vz);
-  const maxHSpeed = kind === 'shot' ? 42 : 40;
+  const maxHSpeed = kind === 'ground' ? 48 : kind === 'shot' ? 42 : 40;
   if (hSpeed > maxHSpeed) {
     const scale = maxHSpeed / hSpeed;
     vx *= scale;

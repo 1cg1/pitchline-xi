@@ -21,6 +21,7 @@ import type {
   LobbyState,
   MatchConfigPrefs,
   MatchEvent,
+  Mentality,
   TeamSide,
   Vec2,
 } from './types/game';
@@ -85,13 +86,35 @@ function bootstrap(): void {
   });
 
   const sound = new SoundEngine(prefs.muted);
-  let drawToolMode: DrawToolMode = 'auto';
+  const MOVE_CODES = new Set([
+    'KeyW',
+    'KeyA',
+    'KeyS',
+    'KeyD',
+    'ArrowUp',
+    'ArrowDown',
+    'ArrowLeft',
+    'ArrowRight',
+  ]);
+  const moveKeys = new Set<string>();
+  let lastSentMove = { x: 0, z: 0 };
+  let drawToolMode: DrawToolMode = 'straight';
+  let defToggleMode: Mentality = 'balanced';
+  let appliedMentality: Mentality = 'balanced';
   let paused = false;
+  let controlsOpen = false;
+  let pausedBeforeControls = false;
   let shiftHeld = false;
+  let ctrlHeld = false;
 
-  // Pointer drawing state
+  // Pointer drawing & hover preview state
   let activePointerId: number | null = null;
+  let activePointerDrawing = false;
   let activeStroke: Vec2[] = [];
+  let hoverPitchPos: Vec2 | null = null;
+  let hoverPointerClient = { x: 0, y: 0 };
+  let hoverDirty = false;
+  let hoverRefreshTick = 0;
   let currentPreview: DrawPreview | null = null;
   let lastPointerClient = { x: 0, y: 0 };
   let lastTickLen = 0;
@@ -121,6 +144,57 @@ function bootstrap(): void {
 
   const getLocalSide = (): TeamSide => (lobby.role === 'guest' ? 'away' : 'home');
 
+  const isLocalDefending = (): boolean => {
+    if (sim.phase !== 'PLAYING') return false;
+    const localSide = getLocalSide();
+    const owner = sim.ball.ownerId ? sim.getPlayerById(sim.ball.ownerId) : null;
+    if (owner) return owner.side !== localSide;
+    if (sim.ball.passInProgress && sim.ball.intendedReceiverId) {
+      const rec = sim.getPlayerById(sim.ball.intendedReceiverId);
+      if (rec) return rec.side !== localSide;
+    }
+    return sim.ball.lastTouchSide !== localSide;
+  };
+
+  const getEffectiveMentality = (): Mentality => {
+    if (isLocalDefending()) {
+      if (ctrlHeld) return 'high-press';
+      if (shiftHeld) return 'low-block';
+    }
+    return defToggleMode;
+  };
+
+  const syncEffectiveMentality = () => {
+    const eff = getEffectiveMentality();
+    if (eff !== appliedMentality) {
+      appliedMentality = eff;
+      const side = getLocalSide();
+      sim.setMentalityForSide(side, eff);
+      if (lobby.role === 'guest') {
+        p2p.sendGuestInput({ kind: 'mentality', mentality: eff });
+      }
+    }
+    hud.setMentalityActive(eff);
+  };
+
+  const syncMoveInput = () => {
+    let x = 0;
+    let z = 0;
+    if (!paused && !controlsOpen && sim.phase === 'PLAYING') {
+      if (moveKeys.has('KeyD') || moveKeys.has('ArrowRight')) x += 1;
+      if (moveKeys.has('KeyA') || moveKeys.has('ArrowLeft')) x -= 1;
+      if (moveKeys.has('KeyS') || moveKeys.has('ArrowDown')) z += 1;
+      if (moveKeys.has('KeyW') || moveKeys.has('ArrowUp')) z -= 1;
+    }
+    if (x !== lastSentMove.x || z !== lastSentMove.z) {
+      lastSentMove = { x, z };
+      sim.setMoveInput(getLocalSide(), { x, z });
+      if (lobby.role === 'guest') {
+        p2p.sendGuestInput({ kind: 'move', x, z });
+      }
+    }
+  };
+
   const getLobbyConfig = (): NetLobbyConfig => ({
     homeClubId: lobby.homeClubId,
     awayClubId: lobby.awayClubId,
@@ -131,16 +205,40 @@ function bootstrap(): void {
   });
 
   const clearDrawing = () => {
+    const wasDrawing = activePointerDrawing;
     activePointerId = null;
+    activePointerDrawing = false;
     activeStroke = [];
     currentPreview = null;
     strokeDirty = false;
+    hoverDirty = hoverPitchPos !== null;
     hud.updateIntentPill(null, 0, 0);
     if (lobby.role === 'guest') {
-      p2p.sendGuestInput({ kind: 'drawing', active: false });
+      if (wasDrawing) p2p.sendGuestInput({ kind: 'drawing', active: false });
     } else {
       sim.isDrawing = false;
     }
+  };
+
+  const setControlsModal = (open: boolean) => {
+    if (controlsOpen === open) return;
+    controlsOpen = open;
+    hud.setControlsOpen(open);
+    if (
+      lobby.role === 'offline' &&
+      (sim.phase === 'PLAYING' || sim.phase === 'SET_PIECE' || sim.phase === 'SHOOTOUT')
+    ) {
+      if (open) {
+        pausedBeforeControls = paused;
+        if (!paused) {
+          paused = true;
+          clearDrawing();
+        }
+      } else {
+        paused = pausedBeforeControls;
+      }
+    }
+    syncMoveInput();
   };
 
   const applyLobbyToSim = (cfg: NetLobbyConfig, startNow: boolean) => {
@@ -162,18 +260,28 @@ function bootstrap(): void {
       awayIsHuman: true,
       pvpTempo: cfg.pvpTempo,
     });
+    appliedMentality = 'balanced';
+    defToggleMode = 'balanced';
+    moveKeys.clear();
+    lastSentMove = { x: 0, z: 0 };
     if (startNow) {
       netEpoch++;
       netSeq = 0;
       pendingNetEvents = [];
       interpolator.reset();
       paused = false;
+      controlsOpen = false;
+      hud.setControlsOpen(false);
       hud.setPaused(false);
       clearDrawing();
-      drawToolMode = 'auto';
-      hud.setDrawModeActive('auto');
+      drawToolMode = 'straight';
+      hud.setAttackModifiersActive('straight', ctrlHeld, shiftHeld);
+      syncEffectiveMentality();
       sim.startMatch();
+      hud.showKickoffControls();
       hud.showDisconnectBanner(null);
+    } else {
+      hud.dismissKickoffControls();
     }
     hud.updateLobby(lobby);
   };
@@ -236,6 +344,10 @@ function bootstrap(): void {
         }
         p2p.sendLobby(getLobbyConfig());
         hud.updateLobby(lobby);
+      } else if (msg.kind === 'move') {
+        sim.setMoveInput('away', { x: msg.x, z: msg.z });
+      } else if (msg.kind === 'select_defender') {
+        sim.setSelectedDefender('away', msg.playerId);
       }
     },
     onControl: (msg) => {
@@ -282,7 +394,10 @@ function bootstrap(): void {
     lobby.statusText = '';
     lobby.pingMs = null;
     paused = false;
+    controlsOpen = false;
+    hud.setControlsOpen(false);
     hud.setPaused(false);
+    hud.dismissKickoffControls();
     hud.showDisconnectBanner(null);
     clearDrawing();
     interpolator.reset();
@@ -296,6 +411,13 @@ function bootstrap(): void {
       offsideEnabled: prefs.offsideEnabled,
       awayIsHuman: false,
     });
+    defToggleMode = 'balanced';
+    appliedMentality = 'balanced';
+    drawToolMode = 'straight';
+    moveKeys.clear();
+    lastSentMove = { x: 0, z: 0 };
+    hud.setAttackModifiersActive('straight', ctrlHeld, shiftHeld);
+    hud.setMentalityActive('balanced');
     hud.updateLobby(lobby);
   };
 
@@ -310,10 +432,17 @@ function bootstrap(): void {
       }
       if (lobby.role === 'guest') return;
       paused = false;
+      controlsOpen = false;
+      hud.setControlsOpen(false);
       hud.setPaused(false);
       clearDrawing();
-      drawToolMode = 'auto';
-      hud.setDrawModeActive('auto');
+      drawToolMode = 'straight';
+      defToggleMode = 'balanced';
+      appliedMentality = 'balanced';
+      moveKeys.clear();
+      lastSentMove = { x: 0, z: 0 };
+      hud.setAttackModifiersActive('straight', ctrlHeld, shiftHeld);
+      hud.setMentalityActive('balanced');
       sim.resetMatch({
         homeClubId: prefs.homeClubId,
         awayClubId: prefs.awayClubId,
@@ -325,6 +454,7 @@ function bootstrap(): void {
         awayIsHuman: false,
       });
       sim.startMatch();
+      hud.showKickoffControls();
     },
     onStartSecondHalf: () => {
       sound.unlock();
@@ -350,24 +480,41 @@ function bootstrap(): void {
         return;
       }
       paused = false;
+      controlsOpen = false;
+      hud.setControlsOpen(false);
       hud.setPaused(false);
+      hud.dismissKickoffControls();
       clearDrawing();
       sim.resetMatch();
+      defToggleMode = 'balanced';
+      appliedMentality = 'balanced';
+      moveKeys.clear();
+      lastSentMove = { x: 0, z: 0 };
+      hud.setMentalityActive('balanced');
     },
     onTogglePause: () => {
       if (sim.phase === 'PRE_MATCH' || sim.phase === 'HALFTIME' || sim.phase === 'FULLTIME') return;
+      if (controlsOpen) {
+        setControlsModal(false);
+        return;
+      }
       if (lobby.role === 'guest') {
         // Guest toggles local pause menu overlay cleanly without freezing Host's clock
         paused = !paused;
         hud.setPaused(paused);
+        syncMoveInput();
         return;
       }
       paused = !paused;
       clearDrawing();
       hud.setPaused(paused);
+      syncMoveInput();
       if (lobby.role === 'host') {
         p2p.sendControl({ kind: paused ? 'pause' : 'resume' });
       }
+    },
+    onToggleControls: () => {
+      setControlsModal(!controlsOpen);
     },
     onCycleCamera: () => {
       const order: CameraMode[] = ['broadcast', 'score', 'tactical'];
@@ -389,14 +536,16 @@ function bootstrap(): void {
       savePrefs(prefs);
     },
     onChangeDrawMode: (mode) => {
-      drawToolMode = mode;
+      drawToolMode = mode !== 'straight' && mode === drawToolMode ? 'straight' : mode;
+      hud.setAttackModifiersActive(drawToolMode, ctrlHeld, shiftHeld);
+      hoverDirty = true;
+      strokeDirty = true;
     },
     onChangeMentality: (m) => {
-      const side = getLocalSide();
-      sim.setMentalityForSide(side, m);
-      if (lobby.role === 'guest') {
-        p2p.sendGuestInput({ kind: 'mentality', mentality: m });
-      }
+      defToggleMode = m !== 'balanced' && m === defToggleMode ? 'balanced' : m;
+      syncEffectiveMentality();
+      hoverDirty = true;
+      strokeDirty = true;
     },
     onChangeFormation: (f) => {
       const side = getLocalSide();
@@ -503,6 +652,8 @@ function bootstrap(): void {
   hud.setCameraLabel(prefs.cameraMode);
   hud.setGfxLabel(prefs.gfxQuality);
   hud.setMuteLabel(prefs.muted);
+  hud.setAttackModifiersActive(drawToolMode, ctrlHeld, shiftHeld);
+  hud.setMentalityActive('balanced');
   hud.updateLobby(lobby);
 
   const canvasHost = root.querySelector('#canvas-host') as HTMLElement;
@@ -534,7 +685,7 @@ function bootstrap(): void {
   }
 
   const isPlayableInputPhase = () => {
-    if (paused) return false;
+    if (paused || controlsOpen) return false;
     const localSide = getLocalSide();
     if (sim.phase === 'PLAYING') return true;
     if (sim.phase === 'SET_PIECE' && sim.setPiece?.side === localSide) return true;
@@ -550,6 +701,13 @@ function bootstrap(): void {
 
   canvasHost.addEventListener('pointerdown', (e: PointerEvent) => {
     sound.unlock();
+    // Accept left click, touch/pen, or Mac Ctrl+Click; ignore plain right click
+    if (e.button === 2 && !e.ctrlKey) return;
+    if (e.button !== 0 && e.button !== 2) return;
+    ctrlHeld = e.ctrlKey;
+    shiftHeld = e.shiftKey;
+    hud.setAttackModifiersActive(drawToolMode, ctrlHeld, shiftHeld);
+    syncEffectiveMentality();
     if (!isPlayableInputPhase()) return;
     if (activePointerId !== null) return;
     const hit = renderer.screenToPitch(e.clientX, e.clientY);
@@ -558,33 +716,65 @@ function bootstrap(): void {
     activePointerId = e.pointerId;
     canvasHost.setPointerCapture?.(e.pointerId);
     activeStroke = [hit];
+    hoverPitchPos = hit;
+    hoverPointerClient = { x: e.clientX, y: e.clientY };
     lastPointerClient = { x: e.clientX, y: e.clientY };
     lastTickLen = 0;
     strokeDirty = true;
-    if (lobby.role === 'guest') {
-      p2p.sendGuestInput({ kind: 'drawing', active: true });
-    } else {
-      sim.isDrawing = true;
+    const isPureDefSelect =
+      isLocalDefending() && !ctrlHeld && !shiftHeld && defToggleMode === 'balanced';
+    activePointerDrawing = !isPureDefSelect;
+    if (activePointerDrawing) {
+      if (lobby.role === 'guest') {
+        p2p.sendGuestInput({ kind: 'drawing', active: true });
+      } else {
+        sim.isDrawing = true;
+      }
     }
   });
 
   canvasHost.addEventListener('pointermove', (e: PointerEvent) => {
-    if (activePointerId !== e.pointerId || activeStroke.length === 0) return;
+    if (ctrlHeld !== e.ctrlKey || shiftHeld !== e.shiftKey) {
+      ctrlHeld = e.ctrlKey;
+      shiftHeld = e.shiftKey;
+      hud.setAttackModifiersActive(drawToolMode, ctrlHeld, shiftHeld);
+      syncEffectiveMentality();
+      strokeDirty = true;
+      hoverDirty = true;
+    }
     const hit = renderer.screenToPitch(e.clientX, e.clientY);
     if (!hit) return;
 
-    lastPointerClient = { x: e.clientX, y: e.clientY };
-    const last = activeStroke[activeStroke.length - 1];
-    const stepD = Math.hypot(hit.x - last.x, hit.z - last.z);
-    if (stepD >= 0.45) {
-      activeStroke.push(hit);
-      if (activeStroke.length > 140) activeStroke.splice(1, 1);
-      lastTickLen += stepD;
-      if (lastTickLen > 5.5) {
-        sound.playDrawTick();
-        lastTickLen = 0;
+    if (activePointerId === e.pointerId && activeStroke.length > 0) {
+      lastPointerClient = { x: e.clientX, y: e.clientY };
+      const last = activeStroke[activeStroke.length - 1];
+      const stepD = Math.hypot(hit.x - last.x, hit.z - last.z);
+      if (stepD >= 0.45) {
+        activeStroke.push(hit);
+        if (activeStroke.length > 140) activeStroke.splice(1, 1);
+        lastTickLen += stepD;
+        if (lastTickLen > 5.5) {
+          sound.playDrawTick();
+          lastTickLen = 0;
+        }
+        strokeDirty = true;
       }
-      strokeDirty = true;
+      return;
+    }
+
+    if (activePointerId === null && e.pointerType === 'mouse' && isPlayableInputPhase()) {
+      hoverPitchPos = hit;
+      hoverPointerClient = { x: e.clientX, y: e.clientY };
+      hoverDirty = true;
+    }
+  });
+
+  canvasHost.addEventListener('pointerleave', () => {
+    if (activePointerId === null) {
+      hoverPitchPos = null;
+      hoverDirty = false;
+      currentPreview = null;
+      hud.updateIntentPill(null, 0, 0);
     }
   });
 
@@ -595,10 +785,16 @@ function bootstrap(): void {
     } catch {
       // ignore if already released
     }
+    const wasDrawing = activePointerDrawing;
     activePointerId = null;
+    activePointerDrawing = false;
+    ctrlHeld = e.ctrlKey;
+    shiftHeld = e.shiftKey;
+    hud.setAttackModifiersActive(drawToolMode, ctrlHeld, shiftHeld);
+    syncEffectiveMentality();
 
     if (lobby.role === 'guest') {
-      p2p.sendGuestInput({ kind: 'drawing', active: false });
+      if (wasDrawing) p2p.sendGuestInput({ kind: 'drawing', active: false });
     } else {
       sim.isDrawing = false;
     }
@@ -609,20 +805,43 @@ function bootstrap(): void {
         sim,
         activeStroke,
         drawToolMode,
-        shiftHeld || e.button === 2,
+        { ctrl: ctrlHeld, shift: shiftHeld },
         localSide,
+        getEffectiveMentality(),
       );
       if (preview) {
-        if (lobby.role === 'guest') {
+        hud.dismissKickoffControls();
+        if (preview.type === 'DEFEND_SELECT') {
+          const nextId = preview.targetPlayerId ?? null;
+          sim.setSelectedDefender(localSide, nextId);
+          if (lobby.role === 'guest') {
+            p2p.sendGuestInput({ kind: 'select_defender', playerId: nextId });
+          }
+        } else if (lobby.role === 'guest') {
           p2p.sendGuestInput({ kind: 'draw', preview });
         } else {
           sim.applyDrawAction(preview, localSide);
+        }
+      } else if (
+        isLocalDefending() &&
+        !ctrlHeld &&
+        !shiftHeld &&
+        defToggleMode === 'balanced'
+      ) {
+        const curSel =
+          localSide === 'home' ? sim.selectedDefenderHomeId : sim.selectedDefenderAwayId;
+        if (curSel !== null) {
+          sim.setSelectedDefender(localSide, null);
+          if (lobby.role === 'guest') {
+            p2p.sendGuestInput({ kind: 'select_defender', playerId: null });
+          }
         }
       }
     }
     activeStroke = [];
     currentPreview = null;
     strokeDirty = false;
+    hoverDirty = hoverPitchPos !== null;
     hud.updateIntentPill(null, 0, 0);
   };
 
@@ -632,38 +851,105 @@ function bootstrap(): void {
 
   // Keyboard shortcuts for crisp desktop play
   window.addEventListener('keydown', (e) => {
-    if (document.activeElement?.tagName === 'INPUT') return;
-    if (e.key === 'Shift') shiftHeld = true;
-    if (e.key === 'c' || e.key === 'C') {
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'SELECT') return;
+    if (e.key === 'Shift') {
+      shiftHeld = true;
+      strokeDirty = true;
+      hoverDirty = true;
+      hud.setAttackModifiersActive(drawToolMode, ctrlHeld, shiftHeld);
+      syncEffectiveMentality();
+      return;
+    }
+    if (e.key === 'Control') {
+      ctrlHeld = true;
+      strokeDirty = true;
+      hoverDirty = true;
+      hud.setAttackModifiersActive(drawToolMode, ctrlHeld, shiftHeld);
+      syncEffectiveMentality();
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (controlsOpen) {
+        setControlsModal(false);
+      } else if (activePointerId !== null) {
+        clearDrawing();
+      } else if (sim.phase === 'PLAYING' || sim.phase === 'SET_PIECE') {
+        paused = !paused;
+        hud.setPaused(paused);
+        syncMoveInput();
+        if (lobby.role === 'host') {
+          p2p.sendControl({ kind: paused ? 'pause' : 'resume' });
+        }
+      }
+      return;
+    }
+    if ((e.key === '?' || e.key === 'h' || e.key === 'H') && !e.ctrlKey && !e.metaKey) {
+      setControlsModal(!controlsOpen);
+      return;
+    }
+    if (controlsOpen) return;
+
+    if (MOVE_CODES.has(e.code)) {
+      if (e.code.startsWith('Arrow') || e.ctrlKey) {
+        e.preventDefault();
+      }
+      moveKeys.add(e.code);
+      syncMoveInput();
+      return;
+    }
+
+    if ((e.key === 'c' || e.key === 'C') && !e.ctrlKey && !e.metaKey) {
       const order: CameraMode[] = ['broadcast', 'score', 'tactical'];
       prefs.cameraMode = order[(order.indexOf(prefs.cameraMode) + 1) % order.length];
       hud.setCameraLabel(prefs.cameraMode);
       savePrefs(prefs);
-    }
-    if (e.key === '1' || e.key === '2' || e.key === '3') {
-      const m = e.key === '1' ? 'high-press' : e.key === '2' ? 'balanced' : 'low-block';
-      sim.setMentalityForSide(getLocalSide(), m);
-      if (lobby.role === 'guest') p2p.sendGuestInput({ kind: 'mentality', mentality: m });
-      hud.setMentalityActive(m);
+    } else if (e.key === '1' || e.key === '2' || e.key === '3') {
+      defToggleMode = e.key === '1' ? 'high-press' : e.key === '2' ? 'balanced' : 'low-block';
+      syncEffectiveMentality();
+      hoverDirty = true;
+      strokeDirty = true;
     } else if (e.key === ' ') {
       if (sim.phase === 'PLAYING' && lobby.role === 'offline') {
         e.preventDefault();
         sim.manualPauseSlowMo = !sim.manualPauseSlowMo;
       }
-    } else if (e.key === 'Escape') {
-      if (activePointerId !== null) {
-        clearDrawing();
-      } else if (sim.phase === 'PLAYING' || sim.phase === 'SET_PIECE') {
-        paused = !paused;
-        hud.setPaused(paused);
-        if (lobby.role === 'host') {
-          p2p.sendControl({ kind: paused ? 'pause' : 'resume' });
-        }
-      }
     }
   });
   window.addEventListener('keyup', (e) => {
-    if (e.key === 'Shift') shiftHeld = false;
+    if (MOVE_CODES.has(e.code)) {
+      moveKeys.delete(e.code);
+      syncMoveInput();
+      return;
+    }
+    if (e.key === 'Shift') {
+      shiftHeld = false;
+      strokeDirty = true;
+      hoverDirty = true;
+      hud.setAttackModifiersActive(drawToolMode, ctrlHeld, shiftHeld);
+      syncEffectiveMentality();
+    } else if (e.key === 'Control') {
+      ctrlHeld = false;
+      strokeDirty = true;
+      hoverDirty = true;
+      hud.setAttackModifiersActive(drawToolMode, ctrlHeld, shiftHeld);
+      syncEffectiveMentality();
+    }
+  });
+  window.addEventListener('blur', () => {
+    moveKeys.clear();
+    syncMoveInput();
+    ctrlHeld = false;
+    shiftHeld = false;
+    hoverPitchPos = null;
+    hoverDirty = false;
+    strokeDirty = true;
+    hud.setAttackModifiersActive(drawToolMode, false, false);
+    syncEffectiveMentality();
+    if (activePointerId === null) {
+      currentPreview = null;
+      hud.updateIntentPill(null, 0, 0);
+    }
   });
 
   // Resize listener
@@ -680,13 +966,24 @@ function bootstrap(): void {
     const rawDt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
     lastTs = ts;
     const localSide = getLocalSide();
+    syncEffectiveMentality();
+    syncMoveInput();
+    const mods = { ctrl: ctrlHeld, shift: shiftHeld };
+    const effMent = getEffectiveMentality();
+    const playable = isPlayableInputPhase();
+    hoverRefreshTick++;
 
     if (lobby.role === 'guest') {
       // Guest smoothly interpolates authoritative host snapshots at 60fps
       interpolator.applyInterpolated(sim, ts);
-      if (activePointerId !== null && activeStroke.length > 0 && strokeDirty) {
-        currentPreview = resolveDrawnStroke(sim, activeStroke, drawToolMode, shiftHeld, localSide);
+      if (activePointerId !== null && activeStroke.length > 0 && (strokeDirty || (hoverRefreshTick & 3) === 0)) {
+        currentPreview = resolveDrawnStroke(sim, activeStroke, drawToolMode, mods, localSide, effMent);
         strokeDirty = false;
+      } else if (activePointerId === null && hoverPitchPos !== null && playable && (hoverDirty || (hoverRefreshTick & 3) === 0)) {
+        currentPreview = resolveDrawnStroke(sim, [hoverPitchPos], drawToolMode, mods, localSide, effMent);
+        hoverDirty = false;
+      } else if (!playable) {
+        currentPreview = null;
       }
     } else {
       let steps = 0;
@@ -700,18 +997,22 @@ function bootstrap(): void {
         }
         if (steps >= 6) accumulator = 0;
 
-        // Resolve drawn stroke at most once per animation frame
-        if (activePointerId !== null && activeStroke.length > 0 && (strokeDirty || steps > 0)) {
-          currentPreview = resolveDrawnStroke(sim, activeStroke, drawToolMode, shiftHeld, localSide);
-          strokeDirty = false;
-        }
-
         const events = sim.drainEvents();
         if (events.length > 0) {
           sound.playEvents(events);
           renderer.triggerEvents(events);
           if (lobby.role === 'host') pendingNetEvents.push(...events);
         }
+      }
+
+      if (activePointerId !== null && activeStroke.length > 0 && (strokeDirty || steps > 0)) {
+        currentPreview = resolveDrawnStroke(sim, activeStroke, drawToolMode, mods, localSide, effMent);
+        strokeDirty = false;
+      } else if (activePointerId === null && hoverPitchPos !== null && playable && (hoverDirty || steps > 0)) {
+        currentPreview = resolveDrawnStroke(sim, [hoverPitchPos], drawToolMode, mods, localSide, effMent);
+        hoverDirty = false;
+      } else if (!playable) {
+        currentPreview = null;
       }
 
       // Host broadcasts compact snapshots at 25Hz (even during pause/halftime/fulltime)
@@ -729,8 +1030,9 @@ function bootstrap(): void {
     renderer.render(sim, currentPreview, prefs.cameraMode, rawDt, localSide);
     const snap = sim.getHudSnapshot(localSide, lobby.role, lobby.pingMs);
     hud.update(snap);
-    if (currentPreview) {
-      hud.updateIntentPill(currentPreview, lastPointerClient.x, lastPointerClient.y);
+    if (currentPreview && playable) {
+      const pillPos = activePointerId !== null ? lastPointerClient : hoverPointerClient;
+      hud.updateIntentPill(currentPreview, pillPos.x, pillPos.y);
     } else {
       hud.updateIntentPill(null, 0, 0);
     }
